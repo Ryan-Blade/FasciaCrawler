@@ -1,0 +1,1167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Stratum — Cluster Graph Viewer</title>
+  <script src="https://unpkg.com/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #111827;
+      --surface: #1f2937;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background-color: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* Header */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 10px 18px;
+      background-color: var(--panel);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand h1 {
+      font-size: 1rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .stat-pills {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .pill {
+      font-size: 0.78rem;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background-color: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+
+    .pill strong {
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    .toolbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn {
+      padding: 5px 11px;
+      font-size: 0.78rem;
+      font-weight: 500;
+      color: var(--text);
+      background-color: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      cursor: pointer;
+    }
+
+    .btn:hover {
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    /* Main Workspace */
+    .workspace {
+      flex: 1;
+      display: flex;
+      min-height: 0;
+    }
+
+    .canvas-wrap {
+      flex: 1;
+      position: relative;
+      background: radial-gradient(circle at 30% 25%, #172036 0%, #0f172a 70%);
+    }
+
+    #cy {
+      width: 100%;
+      height: 100%;
+    }
+
+    .legend-overlay {
+      position: absolute;
+      left: 14px;
+      bottom: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      background-color: rgba(17, 24, 39, 0.9);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      max-width: 340px;
+      backdrop-filter: blur(4px);
+    }
+
+    .legend-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .legend-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.75rem;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background-color: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      cursor: pointer;
+    }
+
+    .legend-chip.active {
+      border-color: var(--accent);
+      background-color: rgba(56, 189, 248, 0.16);
+    }
+
+    .legend-chip.dimmed {
+      opacity: 0.45;
+    }
+
+    .swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .line-swatch {
+      width: 14px;
+      height: 3px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+
+    .error-banner {
+      position: absolute;
+      inset: 24px;
+      margin: auto;
+      max-width: 520px;
+      height: fit-content;
+      padding: 20px;
+      background-color: #1e1b2e;
+      border: 1px solid #ef4444;
+      border-radius: 10px;
+      color: #fecaca;
+      display: none;
+      line-height: 1.5;
+      font-size: 0.9rem;
+    }
+
+    .error-banner code {
+      font-family: var(--mono);
+      background-color: rgba(0, 0, 0, 0.35);
+      padding: 2px 6px;
+      border-radius: 4px;
+      color: #ffffff;
+    }
+
+    /* Side Panel */
+    .sidebar {
+      width: 360px;
+      flex-shrink: 0;
+      background-color: var(--panel);
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .sidebar-section {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .sidebar-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 16px;
+    }
+
+    .section-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+    }
+
+    .section-title {
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+
+    /* Sliders */
+    .slider-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .slider-row {
+      display: grid;
+      grid-template-columns: 118px 1fr 40px;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.78rem;
+    }
+
+    .slider-row label {
+      color: var(--text);
+      white-space: nowrap;
+    }
+
+    .slider-row input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .slider-val {
+      font-family: var(--mono);
+      font-size: 0.75rem;
+      color: var(--accent);
+      text-align: right;
+    }
+
+    .slider-note {
+      margin-top: 8px;
+      font-size: 0.72rem;
+      color: var(--muted);
+      line-height: 1.35;
+    }
+
+    /* Inspector */
+    .empty-hint {
+      font-size: 0.85rem;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+
+    .inspector-title {
+      font-size: 1rem;
+      font-weight: 700;
+      margin-bottom: 6px;
+      word-break: break-word;
+    }
+
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+
+    .badge {
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background-color: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+
+    .badge.static {
+      border-color: #22c55e;
+      color: #86efac;
+      background-color: rgba(34, 197, 94, 0.12);
+    }
+
+    .badge.inferred {
+      border-color: #f59e0b;
+      color: #fcd34d;
+      background-color: rgba(245, 158, 11, 0.12);
+    }
+
+    .badge.hidden-node {
+      border-color: #94a3b8;
+      color: #cbd5e1;
+      border-style: dashed;
+    }
+
+    .field {
+      margin-bottom: 12px;
+    }
+
+    .field-label {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+
+    .field-value {
+      font-size: 0.82rem;
+      color: var(--text);
+      line-height: 1.45;
+    }
+
+    .mono-box {
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      background-color: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      word-break: break-word;
+      line-height: 1.45;
+      color: #e2e8f0;
+    }
+
+    .evidence-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .evidence-list li {
+      font-size: 0.8rem;
+      line-height: 1.4;
+      background-color: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 9px;
+      color: #e2e8f0;
+    }
+
+    .signal-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.78rem;
+    }
+
+    .signal-table td {
+      padding: 4px 2px;
+      border-bottom: 1px solid rgba(51, 65, 85, 0.6);
+    }
+
+    .signal-table td:last-child {
+      font-family: var(--mono);
+      text-align: right;
+      color: var(--accent);
+    }
+
+    .link-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 0.76rem;
+      font-family: var(--mono);
+      padding: 3px 8px;
+      margin: 0 5px 5px 0;
+      background-color: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      color: var(--accent);
+      cursor: pointer;
+    }
+
+    .link-chip:hover {
+      border-color: var(--accent);
+    }
+
+    .kv-list {
+      font-size: 0.78rem;
+      color: #cbd5e1;
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 3px 10px;
+    }
+
+    .kv-list dt {
+      font-family: var(--mono);
+      color: var(--muted);
+    }
+
+    .kv-list dd {
+      font-family: var(--mono);
+      word-break: break-word;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>Stratum Graph Viewer</h1>
+      <div class="stat-pills" id="stat-pills">
+        <span class="pill">Loading clusters.json...</span>
+      </div>
+    </div>
+    <div class="toolbar-actions">
+      <button class="btn" id="btn-relayout" type="button">Re-layout</button>
+      <button class="btn" id="btn-fit" type="button">Fit</button>
+      <button class="btn" id="btn-clear" type="button">Reset Filter</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="canvas-wrap">
+      <div id="cy"></div>
+
+      <div class="legend-overlay">
+        <div class="legend-row" id="cluster-legend"></div>
+        <div class="legend-row" id="edge-legend"></div>
+      </div>
+
+      <div class="error-banner" id="error-banner"></div>
+    </section>
+
+    <aside class="sidebar">
+      <section class="sidebar-section">
+        <div class="section-header">
+          <span class="section-title">Edge Filter</span>
+          <span class="slider-val" id="visible-edge-count">0 / 0</span>
+        </div>
+        <div class="slider-grid">
+          <div class="slider-row">
+            <label for="slider-min-weight">Min Edge Weight</label>
+            <input id="slider-min-weight" type="range" min="0" max="0.8" step="0.05" value="0.25">
+            <span class="slider-val" id="val-min-weight">0.25</span>
+          </div>
+        </div>
+        <p class="slider-note">
+          Hides weaker structural edges. <code>eventBinding</code> &amp; <code>dataBinding</code> stay always visible and highlighted (thick/dashed).
+        </p>
+      </section>
+
+      <section class="sidebar-section">
+        <div class="section-header">
+          <span class="section-title">Signal Weights (Live Preview)</span>
+          <button class="btn" id="btn-reset-weights" type="button">Reset</button>
+        </div>
+        <div class="slider-grid" id="weight-sliders"></div>
+        <p class="slider-note">
+          Adjusts edge widths &amp; dominant types live from stored 5-signal scores.
+          Re-run <code>src/graph/cluster.js</code> to recompute Louvain communities.
+        </p>
+      </section>
+
+      <section class="sidebar-scroll" id="inspector">
+        <div class="section-header">
+          <span class="section-title">Inspector</span>
+        </div>
+        <p class="empty-hint">Click any node or edge in the graph to inspect its DOM path, confidence, weight breakdown, and evidence.</p>
+      </section>
+    </aside>
+  </main>
+
+  <script>
+    const CLUSTER_COLORS = [
+      '#38bdf8', // sky
+      '#a78bfa', // violet
+      '#34d399', // emerald
+      '#fbbf24', // amber
+      '#fb7185', // rose
+      '#2dd4bf', // teal
+      '#f97316', // orange
+      '#818cf8', // indigo
+      '#f472b6', // pink
+      '#a3e635'  // lime
+    ];
+
+    const EDGE_COLORS = {
+      domParent: '#64748b',
+      classShare: '#a78bfa',
+      eventBinding: '#f97316',
+      dataBinding: '#22c55e',
+      visualNear: '#38bdf8'
+    };
+
+    const WEIGHT_DEFS = [
+      { key: 'domProximity', edgeType: 'domParent', label: 'w1 DOM Proximity' },
+      { key: 'classOverlap', edgeType: 'classShare', label: 'w2 Class Overlap' },
+      { key: 'eventReference', edgeType: 'eventBinding', label: 'w3 Event Ref' },
+      { key: 'dataBinding', edgeType: 'dataBinding', label: 'w4 Data Binding' },
+      { key: 'visualProximity', edgeType: 'visualNear', label: 'w5 Visual Near' }
+    ];
+
+    let cy = null;
+    let graphData = null;
+    let baseWeights = {};
+    let currentWeights = {};
+    let minEdgeWeight = 0.25;
+    let activeClusterId = null;
+    const enabledEdgeTypes = new Set(Object.keys(EDGE_COLORS));
+    const ALWAYS_VISIBLE_EDGE_TYPES = new Set(['eventBinding', 'dataBinding']);
+
+    function shortLabel(node) {
+      const raw = node.label || (node.attributes?.id ? `#${node.attributes.id}` : node.type);
+      return raw.length > 24 ? `${raw.slice(0, 22)}…` : raw;
+    }
+
+    function computeNodeSize(node) {
+      const hasId = Boolean(node.attributes?.id);
+      const hasListener = Array.isArray(node.eventListeners) && node.eventListeners.length > 0;
+      if (hasId && hasListener) return 42;
+      if (hasId) return 36;
+      if (hasListener) return 32;
+      return 28;
+    }
+
+    function getClusterColor(communityId) {
+      return CLUSTER_COLORS[Math.abs(Number(communityId) || 0) % CLUSTER_COLORS.length];
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function computeWeightedEdge(signals, weights) {
+      let total = 0;
+      let dominantType = 'domParent';
+      let best = -1;
+      const contributions = {};
+
+      for (const def of WEIGHT_DEFS) {
+        const raw = Number(signals?.[def.key] || 0);
+        const w = Number(weights[def.key] || 0);
+        const contrib = raw * w;
+        contributions[def.edgeType] = contrib;
+        total += contrib;
+        if (contrib > best) {
+          best = contrib;
+          dominantType = def.edgeType;
+        }
+      }
+
+      return {
+        weight: Math.round(total * 10000) / 10000,
+        dominantType,
+        contributions
+      };
+    }
+
+    function showError(message) {
+      const banner = document.getElementById('error-banner');
+      banner.style.display = 'block';
+      banner.innerHTML = message;
+    }
+
+    function renderStats() {
+      const pills = document.getElementById('stat-pills');
+      const m = graphData.meta;
+      pills.innerHTML = `
+        <span class="pill">Nodes: <strong>${m.nodeCount}</strong></span>
+        <span class="pill">Edges: <strong>${m.edgeCount}</strong></span>
+        <span class="pill">Clusters: <strong>${m.communityCount}</strong></span>
+        <span class="pill">Modularity: <strong>${m.modularity}</strong></span>
+        <span class="pill">Pruned: <strong>${Number(m.preFilter?.savingsPct ?? 0).toFixed(1)}%</strong></span>
+      `;
+    }
+
+    function renderLegends() {
+      const clusterLegend = document.getElementById('cluster-legend');
+      clusterLegend.innerHTML = '';
+
+      for (const cluster of graphData.clusters) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'legend-chip';
+        chip.dataset.clusterId = String(cluster.id);
+        const rootText = cluster.roots?.[0] || `Cluster ${cluster.id}`;
+        chip.innerHTML = `
+          <span class="swatch" style="background:${getClusterColor(cluster.id)}"></span>
+          <span>C${cluster.id} · ${escapeHtml(rootText)} (${cluster.size})</span>
+        `;
+        chip.addEventListener('click', () => {
+          activeClusterId = activeClusterId === cluster.id ? null : cluster.id;
+          applyFilters();
+        });
+        clusterLegend.appendChild(chip);
+      }
+
+      const edgeLegend = document.getElementById('edge-legend');
+      edgeLegend.innerHTML = '';
+      for (const [edgeType, color] of Object.entries(EDGE_COLORS)) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'legend-chip active';
+        chip.dataset.edgeType = edgeType;
+        chip.innerHTML = `
+          <span class="line-swatch" style="background:${color}"></span>
+          <span>${edgeType}</span>
+        `;
+        chip.addEventListener('click', () => {
+          if (enabledEdgeTypes.has(edgeType)) {
+            enabledEdgeTypes.delete(edgeType);
+            chip.classList.remove('active');
+            chip.classList.add('dimmed');
+          } else {
+            enabledEdgeTypes.add(edgeType);
+            chip.classList.add('active');
+            chip.classList.remove('dimmed');
+          }
+          applyFilters();
+        });
+        edgeLegend.appendChild(chip);
+      }
+    }
+
+    function renderSliders() {
+      const container = document.getElementById('weight-sliders');
+      container.innerHTML = '';
+
+      for (const def of WEIGHT_DEFS) {
+        const val = Number(currentWeights[def.key] ?? 0);
+        const row = document.createElement('div');
+        row.className = 'slider-row';
+        row.innerHTML = `
+          <label for="slider-${def.key}">${def.label}</label>
+          <input id="slider-${def.key}" type="range" min="0" max="1" step="0.05" value="${val}">
+          <span class="slider-val" id="val-${def.key}">${val.toFixed(2)}</span>
+        `;
+        const input = row.querySelector('input');
+        const label = row.querySelector('.slider-val');
+        input.addEventListener('input', () => {
+          const next = Number(input.value);
+          currentWeights[def.key] = next;
+          label.textContent = next.toFixed(2);
+          reweightEdges();
+        });
+        container.appendChild(row);
+      }
+    }
+
+    function reweightEdges() {
+      if (!cy) return;
+      cy.batch(() => {
+        cy.edges().forEach((edge) => {
+          const signals = edge.data('signals');
+          if (!signals) return;
+          const { weight, dominantType, contributions } = computeWeightedEdge(signals, currentWeights);
+          edge.data('weight', weight);
+          edge.data('type', dominantType);
+          edge.data('edgeColor', EDGE_COLORS[dominantType] || '#64748b');
+          edge.data('contributions', contributions);
+        });
+      });
+      applyFilters();
+
+      const selectedEdge = cy.edges(':selected');
+      if (selectedEdge.length === 1) {
+        inspectEdge(selectedEdge[0]);
+      }
+    }
+
+    function applyFilters() {
+      if (!cy) return;
+
+      document.querySelectorAll('#cluster-legend .legend-chip').forEach((chip) => {
+        const cid = Number(chip.dataset.clusterId);
+        chip.classList.toggle('active', activeClusterId === cid);
+        chip.classList.toggle('dimmed', activeClusterId !== null && activeClusterId !== cid);
+      });
+
+      let shownEdges = 0;
+      const totalEdges = cy.edges().length;
+
+      cy.batch(() => {
+        cy.edges().forEach((edge) => {
+          const edgeType = edge.data('type');
+          const weight = Number(edge.data('weight'));
+          const typeOk = enabledEdgeTypes.has(edgeType);
+          const isKeyEdge = ALWAYS_VISIBLE_EDGE_TYPES.has(edgeType);
+          const weightOk = weight > 0 && (isKeyEdge || weight >= minEdgeWeight);
+
+          if (!typeOk || !weightOk) {
+            edge.style('display', 'none');
+            return;
+          }
+
+          shownEdges += 1;
+          edge.style('display', 'element');
+          if (activeClusterId === null) {
+            if (isKeyEdge) {
+              edge.style('opacity', 0.92);
+            } else {
+              edge.style('opacity', edge.data('crossCluster') ? 0.25 : 0.6);
+            }
+          } else {
+            const inCluster =
+              edge.data('sourceCommunity') === activeClusterId ||
+              edge.data('targetCommunity') === activeClusterId;
+            edge.style('opacity', inCluster ? 0.92 : 0.05);
+          }
+        });
+
+        cy.nodes().forEach((node) => {
+          if (activeClusterId === null) {
+            node.style('opacity', 1);
+          } else {
+            node.style('opacity', node.data('community') === activeClusterId ? 1 : 0.16);
+          }
+        });
+      });
+
+      const counter = document.getElementById('visible-edge-count');
+      if (counter) counter.textContent = `${shownEdges} / ${totalEdges}`;
+    }
+
+    function renderDefaultInspector() {
+      const inspector = document.getElementById('inspector');
+      const m = graphData.meta;
+      inspector.innerHTML = `
+        <div class="section-header">
+          <span class="section-title">Graph Summary</span>
+        </div>
+        <div class="field">
+          <div class="field-label">Source Fixture</div>
+          <div class="mono-box">${escapeHtml(m.source || 'output/clusters.json')}</div>
+        </div>
+        <div class="field">
+          <div class="field-label">Edge Counts by Dominant Type</div>
+          <table class="signal-table">
+            ${Object.entries(m.edgeCountsByType || {})
+              .map(([k, v]) => `<tr><td>${escapeHtml(k)}</td><td>${v}</td></tr>`)
+              .join('')}
+          </table>
+        </div>
+        <p class="empty-hint">
+          Click any node or edge to inspect its <code>domPath</code>, <code>confidence</code>,
+          and plain-English <code>evidence</code>. Press <code>Esc</code> to clear selection.
+        </p>
+      `;
+    }
+
+    function focusElementById(id) {
+      if (!cy) return;
+      const ele = cy.getElementById(id);
+      if (!ele || ele.length === 0) return;
+      cy.elements().unselect();
+      ele.select();
+      if (ele.isNode()) {
+        cy.animate({ center: { eles: ele }, duration: 220 });
+        inspectNode(ele);
+      } else {
+        inspectEdge(ele);
+      }
+    }
+
+    function inspectNode(node) {
+      const d = node.data();
+      const color = getClusterColor(d.community);
+      const attrs = Object.entries(d.attributes || {});
+      const listeners = d.eventListeners || [];
+      const connectedEdges = node.connectedEdges();
+      const inspector = document.getElementById('inspector');
+
+      const neighbors = connectedEdges.slice(0, 14).map((e) => {
+        const other = e.source().id() === d.id ? e.target() : e.source();
+        return `<button class="link-chip" type="button" data-focus-id="${escapeHtml(other.id)}">${escapeHtml(other.data('label'))}</button>`;
+      }).join('');
+
+      inspector.innerHTML = `
+        <div class="section-header">
+          <span class="section-title">Node Details</span>
+        </div>
+        <div class="inspector-title">${escapeHtml(d.label)}</div>
+        <div class="badge-row">
+          <span class="badge"><span class="swatch" style="display:inline-block;vertical-align:middle;margin-right:5px;background:${color}"></span>Cluster ${d.community}</span>
+          <span class="badge">${escapeHtml(d.id)}</span>
+          <span class="badge">&lt;${escapeHtml(d.type)}&gt;</span>
+          <span class="badge ${d.isVisible ? 'static' : 'hidden-node'}">${d.isVisible ? 'visible' : 'hidden'}</span>
+        </div>
+
+        <div class="field">
+          <div class="field-label">DOM Path</div>
+          <div class="mono-box">${escapeHtml(d.domPath)}</div>
+        </div>
+
+        ${d.textContent ? `
+        <div class="field">
+          <div class="field-label">Direct Text Content</div>
+          <div class="field-value">${escapeHtml(d.textContent)}</div>
+        </div>` : ''}
+
+        <div class="field">
+          <div class="field-label">Event Listeners (${listeners.length})</div>
+          ${listeners.length > 0
+            ? `<ul class="evidence-list">${listeners.map((l) => `<li><strong>${escapeHtml(l.type)}</strong> — confidence: <span class="badge ${escapeHtml(l.confidence)}">${escapeHtml(l.confidence)}</span></li>`).join('')}</ul>`
+            : `<div class="field-value" style="color:var(--muted)">None detected</div>`}
+        </div>
+
+        ${attrs.length > 0 ? `
+        <div class="field">
+          <div class="field-label">Attributes</div>
+          <dl class="kv-list">
+            ${attrs.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join('')}
+          </dl>
+        </div>` : ''}
+
+        ${d.boundingBox ? `
+        <div class="field">
+          <div class="field-label">Bounding Box</div>
+          <div class="mono-box">x: ${d.boundingBox.x}, y: ${d.boundingBox.y}, w: ${d.boundingBox.w}, h: ${d.boundingBox.h}</div>
+        </div>` : ''}
+
+        <div class="field">
+          <div class="field-label">Connected Nodes (${connectedEdges.length} edges${connectedEdges.length > 14 ? ', showing first 14' : ''})</div>
+          <div>${neighbors || '<span class="field-value" style="color:var(--muted)">None</span>'}</div>
+        </div>
+      `;
+
+      inspector.querySelectorAll('[data-focus-id]').forEach((btn) => {
+        btn.addEventListener('click', () => focusElementById(btn.dataset.focusId));
+      });
+    }
+
+    function inspectEdge(edge) {
+      const d = edge.data();
+      const src = edge.source().data();
+      const dst = edge.target().data();
+      const signals = d.signals || {};
+      const evidence = Array.isArray(d.evidence) ? d.evidence : [];
+      const inspector = document.getElementById('inspector');
+
+      const signalRows = WEIGHT_DEFS.map((def) => {
+        const raw = Number(signals[def.key] || 0);
+        const w = Number(currentWeights[def.key] || 0);
+        const contrib = raw * w;
+        return `<tr>
+          <td>${escapeHtml(def.edgeType)} (${raw.toFixed(2)} × ${w.toFixed(2)})</td>
+          <td>${contrib.toFixed(4)}</td>
+        </tr>`;
+      }).join('');
+
+      inspector.innerHTML = `
+        <div class="section-header">
+          <span class="section-title">Edge Details</span>
+        </div>
+        <div class="inspector-title">
+          <button class="link-chip" type="button" data-focus-id="${escapeHtml(src.id)}">${escapeHtml(src.label)}</button>
+          <span style="color:var(--muted)">↔</span>
+          <button class="link-chip" type="button" data-focus-id="${escapeHtml(dst.id)}">${escapeHtml(dst.label)}</button>
+        </div>
+        <div class="badge-row">
+          <span class="badge" style="border-color:${EDGE_COLORS[d.type] || '#64748b'}">${escapeHtml(d.type)}</span>
+          <span class="badge ${escapeHtml(d.confidence)}">${escapeHtml(d.confidence)}</span>
+          <span class="badge">weight: ${Number(d.weight).toFixed(4)}</span>
+          <span class="badge">${d.crossCluster ? 'cross-cluster' : 'intra-cluster'}</span>
+        </div>
+
+        <div class="field">
+          <div class="field-label">Endpoints (DOM Paths)</div>
+          <div class="mono-box" style="margin-bottom:6px"><strong>${escapeHtml(src.label)}:</strong> ${escapeHtml(src.domPath)}</div>
+          <div class="mono-box"><strong>${escapeHtml(dst.label)}:</strong> ${escapeHtml(dst.domPath)}</div>
+        </div>
+
+        <div class="field">
+          <div class="field-label">Evidence (${evidence.length})</div>
+          <ul class="evidence-list">
+            ${evidence.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}
+          </ul>
+        </div>
+
+        <div class="field">
+          <div class="field-label">5-Signal Breakdown</div>
+          <table class="signal-table">
+            ${signalRows}
+            <tr><td><strong>Total Weight</strong></td><td><strong>${Number(d.weight).toFixed(4)}</strong></td></tr>
+          </table>
+        </div>
+      `;
+
+      inspector.querySelectorAll('[data-focus-id]').forEach((btn) => {
+        btn.addEventListener('click', () => focusElementById(btn.dataset.focusId));
+      });
+    }
+
+    function seedClusterQuadrants() {
+      if (!cy || !graphData) return;
+      const clusters = graphData.clusters || [];
+      const quadrantCenters = [
+        { x: -380, y: -280 },
+        { x: 380, y: -280 },
+        { x: -380, y: 280 },
+        { x: 380, y: 280 }
+      ];
+
+      cy.batch(() => {
+        clusters.forEach((cluster, idx) => {
+          let center;
+          if (clusters.length <= 4 && quadrantCenters[idx]) {
+            center = quadrantCenters[idx];
+          } else {
+            const angle = (2 * Math.PI * idx) / Math.max(clusters.length, 1);
+            center = { x: Math.cos(angle) * 480, y: Math.sin(angle) * 360 };
+          }
+
+          const members = cluster.nodeIds || [];
+          const cols = Math.max(1, Math.ceil(Math.sqrt(members.length)));
+          const spacing = 78;
+
+          members.forEach((nodeId, mIdx) => {
+            const node = cy.getElementById(nodeId);
+            if (!node || node.length === 0) return;
+            const row = Math.floor(mIdx / cols);
+            const col = mIdx % cols;
+            const totalRows = Math.ceil(members.length / cols);
+            const x = center.x + (col - (cols - 1) / 2) * spacing;
+            const y = center.y + (row - (totalRows - 1) / 2) * spacing;
+            node.position({ x, y });
+          });
+        });
+      });
+    }
+
+    function runLayout() {
+      if (!cy) return;
+      seedClusterQuadrants();
+      cy.layout({
+        name: 'cose',
+        randomize: false,
+        animate: true,
+        animationDuration: 450,
+        nodeRepulsion: () => 8000,
+        idealEdgeLength: () => 90,
+        gravity: 0.4,
+        numIter: 800,
+        padding: 60
+      }).run();
+    }
+
+    function initGraph(data) {
+      graphData = data;
+      baseWeights = { ...(data.meta?.weights || {}) };
+      currentWeights = { ...baseWeights };
+
+      const elements = [
+        ...data.nodes.map((node) => {
+          // IMPORTANT: rename `parent` to `domParentId` so Cytoscape does NOT treat nodes as compound boxes
+          const { parent: domParentId, ...safeNode } = node;
+          const size = computeNodeSize(node);
+          return {
+            group: 'nodes',
+            data: {
+              ...safeNode,
+              domParentId,
+              displayLabel: shortLabel(node),
+              color: getClusterColor(node.community),
+              size,
+              borderStyle: node.isVisible ? 'solid' : 'dashed'
+            }
+          };
+        }),
+        ...data.edges.map((edge) => ({
+          group: 'edges',
+          data: {
+            ...edge,
+            edgeColor: EDGE_COLORS[edge.type] || '#64748b'
+          }
+        }))
+      ];
+
+      cy = cytoscape({
+        container: document.getElementById('cy'),
+        elements,
+        minZoom: 0.2,
+        maxZoom: 3.5,
+        wheelSensitivity: 0.25,
+        style: [
+          {
+            selector: 'node',
+            style: {
+              'shape': 'ellipse',
+              'background-color': 'data(color)',
+              'label': 'data(displayLabel)',
+              'color': '#f1f5f9',
+              'font-size': '10px',
+              'font-family': 'ui-monospace, SFMono-Regular, Menlo, monospace',
+              'text-valign': 'bottom',
+              'text-margin-y': 5,
+              'text-background-color': '#0f172a',
+              'text-background-opacity': 0.8,
+              'text-background-padding': '2px',
+              'text-background-shape': 'roundrectangle',
+              'width': 'data(size)',
+              'height': 'data(size)',
+              'border-width': 2,
+              'border-color': '#0f172a',
+              'border-style': 'data(borderStyle)'
+            }
+          },
+          {
+            selector: 'edge',
+            style: {
+              'curve-style': 'bezier',
+              'line-color': 'data(edgeColor)',
+              'width': 'mapData(weight, 0, 0.9, 1, 5)',
+              'opacity': 0.55,
+              'line-style': 'solid'
+            }
+          },
+          {
+            selector: 'edge[confidence = "inferred"]',
+            style: {
+              'line-style': 'dashed',
+              'line-dash-pattern': [4, 4]
+            }
+          },
+          {
+            selector: 'edge[type = "eventBinding"]',
+            style: {
+              'line-color': '#f97316',
+              'width': 'mapData(weight, 0, 0.9, 3, 6)',
+              'line-style': 'dashed',
+              'line-dash-pattern': [9, 5],
+              'z-index': 10
+            }
+          },
+          {
+            selector: 'edge[type = "dataBinding"]',
+            style: {
+              'line-color': '#22c55e',
+              'width': 'mapData(weight, 0, 0.9, 2.5, 5.5)',
+              'line-style': 'dashed',
+              'line-dash-pattern': [4, 4],
+              'z-index': 9
+            }
+          },
+          {
+            selector: 'node:selected',
+            style: {
+              'border-color': '#ffffff',
+              'border-width': 3.5,
+              'z-index': 999
+            }
+          },
+          {
+            selector: 'edge:selected',
+            style: {
+              'line-color': '#ffffff',
+              'opacity': 1,
+              'z-index': 999
+            }
+          }
+        ]
+      });
+
+      cy.on('tap', 'node', (evt) => inspectNode(evt.target));
+      cy.on('tap', 'edge', (evt) => inspectEdge(evt.target));
+      cy.on('tap', (evt) => {
+        if (evt.target === cy) renderDefaultInspector();
+      });
+
+      renderStats();
+      renderLegends();
+      renderSliders();
+      renderDefaultInspector();
+      applyFilters();
+      runLayout();
+    }
+
+    const minWeightSlider = document.getElementById('slider-min-weight');
+    const minWeightVal = document.getElementById('val-min-weight');
+    minWeightSlider.addEventListener('input', () => {
+      minEdgeWeight = Number(minWeightSlider.value);
+      minWeightVal.textContent = minEdgeWeight.toFixed(2);
+      applyFilters();
+    });
+
+    document.getElementById('btn-relayout').addEventListener('click', runLayout);
+    document.getElementById('btn-fit').addEventListener('click', () => cy && cy.fit(undefined, 60));
+    document.getElementById('btn-clear').addEventListener('click', () => {
+      activeClusterId = null;
+      minEdgeWeight = 0.25;
+      minWeightSlider.value = '0.25';
+      minWeightVal.textContent = '0.25';
+      enabledEdgeTypes.clear();
+      Object.keys(EDGE_COLORS).forEach((t) => enabledEdgeTypes.add(t));
+      document.querySelectorAll('#edge-legend .legend-chip').forEach((c) => {
+        c.classList.add('active');
+        c.classList.remove('dimmed');
+      });
+      applyFilters();
+      if (cy) {
+        cy.elements().unselect();
+        renderDefaultInspector();
+      }
+    });
+    document.getElementById('btn-reset-weights').addEventListener('click', () => {
+      currentWeights = { ...baseWeights };
+      renderSliders();
+      reweightEdges();
+    });
+
+    document.addEventListener('keydown', (evt) => {
+      if (evt.key === 'Escape' && cy && graphData) {
+        cy.elements().unselect();
+        renderDefaultInspector();
+      }
+    });
+
+    async function boot() {
+      try {
+        const res = await fetch('../../output/clusters.json', { cache: 'no-store' });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status} ${res.statusText}`);
+        }
+        const data = await res.json();
+        initGraph(data);
+      } catch (err) {
+        showError(
+          `<strong>Could not load <code>../../output/clusters.json</code></strong><br>` +
+          `${escapeHtml(err.message)}<br><br>` +
+          `Serve the repository root over HTTP and open <code>/src/viewer/index.html</code>:<br>` +
+          `<code>node src/viewer/serve.js</code> or <code>npx serve .</code>`
+        );
+      }
+    }
+
+    boot();
+  </script>
+</body>
+</html>

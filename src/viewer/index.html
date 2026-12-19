@@ -528,7 +528,9 @@
     let graphData = null;
     let baseWeights = {};
     let currentWeights = {};
+    let defaultMinEdgeWeight = 0.25;
     let minEdgeWeight = 0.25;
+    let isLargeGraph = false;
     let activeClusterId = null;
     const enabledEdgeTypes = new Set(Object.keys(EDGE_COLORS));
     const ALWAYS_VISIBLE_EDGE_TYPES = new Set(['eventBinding', 'dataBinding']);
@@ -599,6 +601,7 @@
         <span class="pill">Clusters: <strong>${m.communityCount}</strong></span>
         <span class="pill">Modularity: <strong>${m.modularity}</strong></span>
         <span class="pill">Pruned: <strong>${Number(m.preFilter?.savingsPct ?? 0).toFixed(1)}%</strong></span>
+        ${isLargeGraph ? '<span class="pill" title="Large graph mode (>250 nodes): cose animation disabled, default min weight 0.35"><strong>Large graph mode</strong></span>' : ''}
       `;
     }
 
@@ -963,12 +966,12 @@
       cy.layout({
         name: 'cose',
         randomize: false,
-        animate: true,
-        animationDuration: 450,
+        animate: !isLargeGraph,
+        animationDuration: isLargeGraph ? 0 : 450,
         nodeRepulsion: () => 8000,
         idealEdgeLength: () => 90,
         gravity: 0.4,
-        numIter: 800,
+        numIter: isLargeGraph ? 400 : 800,
         padding: 60
       }).run();
     }
@@ -977,6 +980,13 @@
       graphData = data;
       baseWeights = { ...(data.meta?.weights || {}) };
       currentWeights = { ...baseWeights };
+      isLargeGraph = data.nodes.length > 250;
+      defaultMinEdgeWeight = isLargeGraph ? 0.35 : 0.25;
+      minEdgeWeight = defaultMinEdgeWeight;
+      const mwSlider = document.getElementById('slider-min-weight');
+      const mwVal = document.getElementById('val-min-weight');
+      if (mwSlider) mwSlider.value = String(minEdgeWeight);
+      if (mwVal) mwVal.textContent = minEdgeWeight.toFixed(2);
 
       const elements = [
         ...data.nodes.map((node) => {
@@ -1115,9 +1125,9 @@
     document.getElementById('btn-fit').addEventListener('click', () => cy && cy.fit(undefined, 60));
     document.getElementById('btn-clear').addEventListener('click', () => {
       activeClusterId = null;
-      minEdgeWeight = 0.25;
-      minWeightSlider.value = '0.25';
-      minWeightVal.textContent = '0.25';
+      minEdgeWeight = defaultMinEdgeWeight;
+      minWeightSlider.value = String(defaultMinEdgeWeight);
+      minWeightVal.textContent = defaultMinEdgeWeight.toFixed(2);
       enabledEdgeTypes.clear();
       Object.keys(EDGE_COLORS).forEach((t) => enabledEdgeTypes.add(t));
       document.querySelectorAll('#edge-legend .legend-chip').forEach((c) => {

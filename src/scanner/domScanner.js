@@ -7,7 +7,11 @@ import { chromium } from 'playwright';
 
 const VIEWPORT = { width: 1280, height: 900 };
 const DEFAULT_INPUT = 'fixtures/sample.html';
-const OUTPUT_PATH = 'output/topology.json';
+const DEFAULT_OUTPUT = 'output/topology.json';
+const MAX_EXTERNAL_SCRIPT_BYTES = 250 * 1024;
+const REMOTE_GOTO_TIMEOUT_MS = 30000;
+const REMOTE_SETTLE_WAIT_MS = 1500;
+const SKIP_SCRIPT_URL_RE = /(google-analytics|googletagmanager|gtag|analytics|doubleclick|facebook\.net|connect\.facebook|hotjar|segment\.io|clarity\.ms|sentry|mixpanel|amplitude|intercom|adsbygoogle|telemetry|beacon)/i;
 
 // Starting weights from docs/STRATUM_SPEC.md
 const EDGE_WEIGHTS = {
@@ -275,7 +279,7 @@ function parseScriptAst(code) {
   }
 }
 
-function analyzeInlineScripts(scripts, nodes, nodeMap) {
+function analyzeScripts(scripts, nodes, nodeMap) {
   // variable -> { selector, nodeIds }
   const globalDomEnv = new Map();
   // variable -> { initType }
@@ -284,13 +288,19 @@ function analyzeInlineScripts(scripts, nodes, nodeMap) {
   const functionDefs = new Map();
   // listener records: { targetNodeIds, eventType, handlerNode, localEnv, handlerLabel }
   const listenerRecords = [];
+  let parsedScriptCount = 0;
+  let failedScriptCount = 0;
 
-  for (const scriptCode of scripts) {
+  for (const script of scripts) {
+    const scriptCode = typeof script === 'string' ? script : script.code;
+    const scriptLabel = typeof script === 'string' ? 'inline script' : script.label;
     let ast;
     try {
       ast = parseScriptAst(scriptCode);
+      parsedScriptCount += 1;
     } catch (err) {
-      console.warn(`Warning: failed to parse inline script with Acorn: ${err.message}`);
+      failedScriptCount += 1;
+      console.warn(`Warning: failed to parse ${scriptLabel} with Acorn: ${err.message}`);
       continue;
     }
 
@@ -829,29 +839,153 @@ function analyzeInlineScripts(scripts, nodes, nodeMap) {
   return {
     stateObjects: [...stateAccess.keys()],
     eventBindingEdges,
-    dataBindingEdges
+    dataBindingEdges,
+    parsedScriptCount,
+    failedScriptCount
   };
 }
 
-async function scanDom(inputArg) {
-  const inputPath = path.resolve(process.cwd(), inputArg || DEFAULT_INPUT);
-  const outputPath = path.resolve(process.cwd(), OUTPUT_PATH);
+function isHttpUrl(value) {
+  return typeof value === 'string' && /^https?:\/\//i.test(value.trim());
+}
 
-  // Verify input exists early
-  await readFile(inputPath, 'utf8');
-  const fileUrl = pathToFileURL(inputPath).href;
+function resolveOutputPath(outputArg) {
+  if (!outputArg || !outputArg.trim()) {
+    return path.resolve(process.cwd(), DEFAULT_OUTPUT);
+  }
+  const trimmed = outputArg.trim();
+  const hasPathSep = trimmed.includes('/') || trimmed.includes('\\');
+  if (hasPathSep || trimmed.toLowerCase().endsWith('.json')) {
+    return path.resolve(process.cwd(), trimmed);
+  }
+  return path.resolve(process.cwd(), 'output', `${trimmed}.json`);
+}
+
+function isJavaScriptResponse(response) {
+  const url = response.url();
+  if (SKIP_SCRIPT_URL_RE.test(url)) return false;
+
+  const resourceType = response.request()?.resourceType?.() || '';
+  const contentType = (response.headers()['content-type'] || '').toLowerCase();
+  if (contentType.includes('javascript') || contentType.includes('ecmascript')) {
+    return true;
+  }
+  if (resourceType === 'script') {
+    return true;
+  }
+  try {
+    const pathname = new URL(url).pathname.toLowerCase();
+    return pathname.endsWith('.js') || pathname.endsWith('.mjs');
+  } catch {
+    return false;
+  }
+}
+
+async function scanDom(inputArg, outputArg) {
+  const isRemoteUrl = isHttpUrl(inputArg);
+  const outputPath = resolveOutputPath(outputArg);
+
+  let targetUrl;
+  let sourceLabel;
+  let targetOrigin = null;
+
+  if (isRemoteUrl) {
+    targetUrl = inputArg.trim();
+    sourceLabel = targetUrl;
+    targetOrigin = new URL(targetUrl).origin;
+  } else {
+    const inputPath = path.resolve(process.cwd(), inputArg || DEFAULT_INPUT);
+    await readFile(inputPath, 'utf8');
+    targetUrl = pathToFileURL(inputPath).href;
+    sourceLabel = path.relative(process.cwd(), inputPath) || inputPath;
+  }
+
+  const externalScripts = [];
+  const seenExternalUrls = new Set();
+  const pendingExternalReads = [];
+  let skippedExternalScriptCount = 0;
 
   const browser = await chromium.launch({ headless: true });
   try {
     const page = await browser.newPage({ viewport: VIEWPORT });
-    await page.goto(fileUrl, { waitUntil: 'load' });
 
-    const { nodes, scripts } = await page.evaluate(() => {
+    if (isRemoteUrl && targetOrigin) {
+      page.on('response', (response) => {
+        const resUrl = response.url();
+        if (seenExternalUrls.has(resUrl)) return;
+
+        let resOrigin;
+        try {
+          resOrigin = new URL(resUrl).origin;
+        } catch {
+          return;
+        }
+        if (resOrigin !== targetOrigin) return;
+
+        const status = response.status();
+        if (status < 200 || status >= 300) return;
+        if (!isJavaScriptResponse(response)) {
+          const contentType = (response.headers()['content-type'] || '').toLowerCase();
+          if (
+            SKIP_SCRIPT_URL_RE.test(resUrl) &&
+            (contentType.includes('javascript') || response.request()?.resourceType?.() === 'script')
+          ) {
+            skippedExternalScriptCount += 1;
+          }
+          return;
+        }
+
+        const contentLength = Number(response.headers()['content-length'] || 0);
+        if (contentLength > MAX_EXTERNAL_SCRIPT_BYTES) {
+          skippedExternalScriptCount += 1;
+          return;
+        }
+
+        seenExternalUrls.add(resUrl);
+        const task = (async () => {
+          try {
+            const text = await response.text();
+            if (Buffer.byteLength(text, 'utf8') > MAX_EXTERNAL_SCRIPT_BYTES) {
+              skippedExternalScriptCount += 1;
+              return;
+            }
+            externalScripts.push({
+              code: text,
+              origin: 'external',
+              label: resUrl
+            });
+          } catch {
+            skippedExternalScriptCount += 1;
+          }
+        })();
+        pendingExternalReads.push(task);
+      });
+    }
+
+    if (isRemoteUrl) {
+      await page.goto(targetUrl, {
+        waitUntil: 'domcontentloaded',
+        timeout: REMOTE_GOTO_TIMEOUT_MS
+      });
+      await page.waitForTimeout(REMOTE_SETTLE_WAIT_MS);
+    } else {
+      await page.goto(targetUrl, { waitUntil: 'load', timeout: REMOTE_GOTO_TIMEOUT_MS });
+    }
+
+    if (pendingExternalReads.length > 0) {
+      await Promise.allSettled(pendingExternalReads);
+    }
+
+    const { nodes, scripts, totalElementsSeen, skippedWrappers, skippedHidden } = await page.evaluate(() => {
       const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT']);
+      const WRAPPER_TAGS = new Set(['div', 'span']);
       const MODAL_DRAWER_RE = /modal|drawer/i;
 
       const collectedNodes = [];
       let nextId = 1;
+      let totalSeen = 0;
+      let wrappersSkipped = 0;
+      let hiddenSkipped = 0;
 
       function getDirectText(el) {
         let text = '';
@@ -869,6 +1003,20 @@ async function scanDom(inputArg) {
           attrs[attr.name] = attr.value;
         }
         return attrs;
+      }
+
+      function hasDataAttribute(el) {
+        for (const attr of el.attributes) {
+          if (attr.name.startsWith('data-')) return true;
+        }
+        return false;
+      }
+
+      function hasInlineEventHandler(el) {
+        for (const attr of el.attributes) {
+          if (attr.name.toLowerCase().startsWith('on')) return true;
+        }
+        return false;
       }
 
       function computeDomPath(el) {
@@ -929,22 +1077,40 @@ async function scanDom(inputArg) {
 
       function shouldKeepHidden(el) {
         if (el.id && el.id.trim() !== '') return true;
-        for (const attr of el.attributes) {
-          if (attr.name.startsWith('data-')) return true;
-        }
+        if (hasDataAttribute(el)) return true;
         const cls = el.getAttribute('class') || '';
         if (MODAL_DRAWER_RE.test(cls)) return true;
         return false;
       }
 
+      function isEmptyStructuralWrapper(el, directText) {
+        const tag = el.tagName.toLowerCase();
+        if (!WRAPPER_TAGS.has(tag)) return false;
+        if (el.id && el.id.trim() !== '') return false;
+        if ((el.getAttribute('class') || '').trim() !== '') return false;
+        if (hasDataAttribute(el)) return false;
+        if (hasInlineEventHandler(el)) return false;
+        if (directText !== '') return false;
+        return el.children.length === 1;
+      }
+
       function walkElement(el, parentId) {
         if (SKIP_TAGS.has(el.tagName)) return;
+        totalSeen += 1;
 
         const rect = el.getBoundingClientRect();
         const style = window.getComputedStyle(el);
+        const directText = getDirectText(el);
         const isVisible = checkVisibility(el, rect, style);
-        const keep = isVisible || shouldKeepHidden(el);
         const isSvg = el.tagName.toLowerCase() === 'svg';
+
+        const skipWrapper = isEmptyStructuralWrapper(el, directText);
+        const keep = !skipWrapper && (isVisible || shouldKeepHidden(el));
+
+        if (!keep) {
+          if (skipWrapper) wrappersSkipped += 1;
+          else hiddenSkipped += 1;
+        }
 
         let currentId = parentId;
         if (keep) {
@@ -956,7 +1122,7 @@ async function scanDom(inputArg) {
             type: el.tagName.toLowerCase(),
             domPath: computeDomPath(el),
             attributes: getAttributes(el),
-            textContent: getDirectText(el),
+            textContent: directText,
             boundingBox: {
               x: round2(rect.x),
               y: round2(rect.y),
@@ -1000,9 +1166,19 @@ async function scanDom(inputArg) {
           const type = (s.getAttribute('type') || '').trim().toLowerCase();
           return type === '' || type === 'text/javascript' || type === 'application/javascript' || type === 'module';
         })
-        .map((s) => s.textContent || '');
+        .map((s, idx) => ({
+          code: s.textContent || '',
+          origin: 'inline',
+          label: `inline script #${idx + 1}`
+        }));
 
-      return { nodes: collectedNodes, scripts: inlineScripts };
+      return {
+        nodes: collectedNodes,
+        scripts: inlineScripts,
+        totalElementsSeen: totalSeen,
+        skippedWrappers: wrappersSkipped,
+        skippedHidden: hiddenSkipped
+      };
     });
 
     const nodeMap = new Map(nodes.map((n) => [n.id, n]));
@@ -1024,12 +1200,15 @@ async function scanDom(inputArg) {
       });
     }
 
-    // Analyze inline scripts with Acorn + acorn-walk
-    const { stateObjects, eventBindingEdges, dataBindingEdges } = analyzeInlineScripts(
-      scripts,
-      nodes,
-      nodeMap
-    );
+    // Analyze inline + captured same-origin external scripts with Acorn + acorn-walk
+    const allScripts = [...scripts, ...externalScripts];
+    const {
+      stateObjects,
+      eventBindingEdges,
+      dataBindingEdges,
+      parsedScriptCount,
+      failedScriptCount
+    } = analyzeScripts(allScripts, nodes, nodeMap);
 
     const allRawEdges = [...domParentEdges, ...eventBindingEdges, ...dataBindingEdges];
     const edges = allRawEdges.map((edge, idx) => ({
@@ -1046,12 +1225,20 @@ async function scanDom(inputArg) {
     const hiddenCount = nodes.filter((n) => !n.isVisible).length;
     const output = {
       meta: {
-        source: path.relative(process.cwd(), inputPath) || inputPath,
-        fileUrl,
+        source: sourceLabel,
+        fileUrl: targetUrl,
+        isRemoteUrl,
         scannedAt: new Date().toISOString(),
         viewport: VIEWPORT,
         inlineScriptCount: scripts.length,
+        externalScriptCount: externalScripts.length,
+        skippedExternalScriptCount,
+        parsedScriptCount,
+        failedScriptCount,
         stateObjects,
+        totalElementsSeen,
+        skippedWrappers,
+        skippedHidden,
         nodeCount: nodes.length,
         visibleNodeCount: nodes.length - hiddenCount,
         hiddenNodeCount: hiddenCount,
@@ -1065,9 +1252,12 @@ async function scanDom(inputArg) {
     await mkdir(path.dirname(outputPath), { recursive: true });
     await writeFile(outputPath, JSON.stringify(output, null, 2), 'utf8');
 
-    console.log(`Scanned ${output.meta.source} -> ${path.relative(process.cwd(), outputPath)}`);
+    console.log(`Scanned ${sourceLabel} -> ${path.relative(process.cwd(), outputPath)}`);
     console.log(
-      `Nodes: ${nodes.length} (${output.meta.visibleNodeCount} visible, ${hiddenCount} hidden) | Inline scripts: ${scripts.length}`
+      `Elements: ${totalElementsSeen} seen -> ${nodes.length} kept (${output.meta.visibleNodeCount} visible, ${hiddenCount} hidden, ${skippedWrappers} empty wrappers skipped, ${skippedHidden} hidden skipped)`
+    );
+    console.log(
+      `Scripts: ${parsedScriptCount} parsed, ${failedScriptCount} failed (${scripts.length} inline, ${externalScripts.length} same-origin external, ${skippedExternalScriptCount} external skipped)`
     );
     console.log(
       `Edges: ${edges.length} (domParent: ${edgeCountsByType.domParent}, eventBinding: ${edgeCountsByType.eventBinding}, dataBinding: ${edgeCountsByType.dataBinding})`
@@ -1080,7 +1270,7 @@ async function scanDom(inputArg) {
   }
 }
 
-scanDom(process.argv[2]).catch((err) => {
+scanDom(process.argv[2], process.argv[3]).catch((err) => {
   console.error(err);
   process.exit(1);
 });

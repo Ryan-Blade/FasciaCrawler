@@ -99,6 +99,80 @@ function rewriteRootSelector(selector) {
   return selector.replace(/(^|[\s,])\s*:root(?=[\s,:{.#[>~+]|$)/g, '$1:host');
 }
 
+function normalizeSelectorKey(selector) {
+  return rewriteRootSelector(selector)
+    .replace(/\s+/g, ' ')
+    .replace(/\s*,\s*/g, ', ')
+    .replace(/\s*([>+~])\s*/g, ' $1 ')
+    .trim();
+}
+
+function normalizeColorValue(value) {
+  // #rgb -> rgb(r, g, b)
+  let out = value.replace(/#([0-9a-f]{3,4})\b/gi, (_, hex) => {
+    const r = parseInt(hex[0] + hex[0], 16);
+    const g = parseInt(hex[1] + hex[1], 16);
+    const b = parseInt(hex[2] + hex[2], 16);
+    if (hex.length === 4) {
+      const a = Math.round((parseInt(hex[3] + hex[3], 16) / 255) * 1000) / 1000;
+      return a === 1 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${a})`;
+    }
+    return `rgb(${r}, ${g}, ${b})`;
+  });
+
+  // #rrggbb / #rrggbbaa -> rgb/rgba
+  out = out.replace(/#([0-9a-f]{6}|[0-9a-f]{8})\b/gi, (_, hex) => {
+    const r = parseInt(hex.slice(0, 2), 16);
+    const g = parseInt(hex.slice(2, 4), 16);
+    const b = parseInt(hex.slice(4, 6), 16);
+    if (hex.length === 8) {
+      const a = Math.round((parseInt(hex.slice(6, 8), 16) / 255) * 1000) / 1000;
+      return a === 1 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${a})`;
+    }
+    return `rgb(${r}, ${g}, ${b})`;
+  });
+
+  // Normalize rgb()/rgba() spacing and alpha=1
+  out = out.replace(/rgba?\(([^)]+)\)/gi, (match, inner) => {
+    const parts = inner.split(',').map((p) => p.trim());
+    if (parts.length === 3) return `rgb(${parts.join(', ')})`;
+    if (parts.length === 4) {
+      const alpha = Number(parts[3]);
+      if (alpha === 1) return `rgb(${parts[0]}, ${parts[1]}, ${parts[2]})`;
+      return `rgba(${parts[0]}, ${parts[1]}, ${parts[2]}, ${Number.isFinite(alpha) ? alpha : parts[3]})`;
+    }
+    return match;
+  });
+
+  return out;
+}
+
+function normalizeDeclKey(cssText) {
+  const decls = cssText
+    .split(';')
+    .map((d) => d.trim())
+    .filter(Boolean)
+    .map((d) => {
+      const idx = d.indexOf(':');
+      if (idx === -1) return d.toLowerCase();
+      const prop = d.slice(0, idx).trim().toLowerCase();
+      const rawVal = d.slice(idx + 1).trim().replace(/\s+/g, ' ');
+      const normVal = normalizeColorValue(rawVal)
+        .replace(/\b0px\b/gi, '0')
+        .replace(/\(\s+/g, '(')
+        .replace(/\s+\)/g, ')')
+        .toLowerCase();
+      return `${prop}: ${normVal}`;
+    });
+  decls.sort();
+  return decls.join('; ');
+}
+
+function buildRuleDedupeKey(selector, cssText, mediaText = null) {
+  const normMedia = mediaText ? mediaText.replace(/\s+/g, ' ').trim().toLowerCase() : '';
+  return `${normMedia}|${normalizeSelectorKey(selector)}|${normalizeDeclKey(cssText)}`;
+}
+
 function formatCssRule(selector, cssText, mediaText = null) {
   const cleanSelector = rewriteRootSelector(selector.trim());
   const cleanBody = cssText
@@ -118,50 +192,178 @@ function formatCssRule(selector, cssText, mediaText = null) {
 }
 
 /**
- * Extracts matched CSS rules, pseudo-class rules, and referenced :root custom properties
- * for all resolved cluster nodes via Chrome DevTools Protocol (CDP).
+ * Parses sliced behavior.js with Acorn + acorn-walk to collect:
+ *  - dynamicClasses: class names assigned via className, classList.*, or setAttribute('class', ...)
+ *  - closestSelectors: string literal selectors passed to .closest('...')
  */
-async function extractCssViaCdp(page, cdp, clusterNodes) {
+function inspectBehaviorAst(behaviorJs) {
+  const dynamicClasses = new Set();
+  const closestSelectors = new Set();
+
+  const addClassString = (raw) => {
+    if (typeof raw !== 'string') return;
+    for (const cls of raw.split(/\s+/)) {
+      const cleaned = cls.trim();
+      if (cleaned && /^[A-Za-z_-][A-Za-z0-9_-]*$/.test(cleaned)) {
+        dynamicClasses.add(cleaned);
+      }
+    }
+  };
+
+  let ast;
+  try {
+    ast = acorn.parse(behaviorJs, { ecmaVersion: 'latest', sourceType: 'module' });
+  } catch {
+    return { dynamicClasses: [], closestSelectors: [] };
+  }
+
+  walk.simple(ast, {
+    AssignmentExpression(node) {
+      if (
+        node.left.type === 'MemberExpression' &&
+        !node.left.computed &&
+        node.left.property.name === 'className'
+      ) {
+        if (node.right.type === 'Literal' && typeof node.right.value === 'string') {
+          addClassString(node.right.value);
+        } else if (node.right.type === 'TemplateLiteral') {
+          for (const q of node.right.quasis) addClassString(q.value.cooked);
+        }
+      }
+    },
+    CallExpression(node) {
+      if (node.callee.type !== 'MemberExpression' || node.callee.computed) return;
+      const prop = node.callee.property.name;
+
+      // el.classList.add('a', 'b'), toggle('a'), remove('a'), replace('a', 'b')
+      if (
+        ['add', 'remove', 'toggle', 'replace'].includes(prop) &&
+        node.callee.object.type === 'MemberExpression' &&
+        !node.callee.object.computed &&
+        node.callee.object.property.name === 'classList'
+      ) {
+        for (const arg of node.arguments) {
+          if (arg.type === 'Literal' && typeof arg.value === 'string') {
+            addClassString(arg.value);
+          }
+        }
+        return;
+      }
+
+      // el.setAttribute('class', 'a b')
+      if (
+        prop === 'setAttribute' &&
+        node.arguments[0]?.type === 'Literal' &&
+        node.arguments[0].value === 'class' &&
+        node.arguments[1]?.type === 'Literal' &&
+        typeof node.arguments[1].value === 'string'
+      ) {
+        addClassString(node.arguments[1].value);
+        return;
+      }
+
+      // el.closest('.product-card')
+      if (
+        prop === 'closest' &&
+        node.arguments[0]?.type === 'Literal' &&
+        typeof node.arguments[0].value === 'string'
+      ) {
+        const sel = node.arguments[0].value.trim();
+        if (sel) closestSelectors.add(sel);
+      }
+    }
+  });
+
+  return {
+    dynamicClasses: [...dynamicClasses],
+    closestSelectors: [...closestSelectors]
+  };
+}
+
+/**
+ * Extracts matched CSS rules for every element in each extracted root's FULL DOM subtree
+ * (plus cluster nodes), pseudo-class/state-class rules, rules matching dynamically assigned
+ * JS classes, and transitively referenced :root custom properties converted to :host.
+ */
+async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynamicClasses = []) {
   const { root: docRoot } = await cdp.send('DOM.getDocument', { depth: 0 });
 
-  // Map cluster nodes to live CDP nodeIds
-  const cdpNodeIds = [];
+  // Collect unique CDP nodeIds from cluster nodes AND full descendant subtrees of each root
+  const cdpNodes = []; // { nodeId, tagName, hasListener }
   const seenCdpIds = new Set();
-  const rootSelectorCandidates = [];
+  const listenerNodeIds = new Set();
+  const rootPathsForSheetScan = [];
+  const rootIdsForSheetScan = [];
 
-  for (const node of clusterNodes) {
-    let foundId = 0;
+  const queryNodeId = async (node) => {
     const queries = [];
-    if (node.attributes?.id) {
-      queries.push(`#${node.attributes.id}`);
-    }
-    if (node.domPath) {
-      queries.push(node.domPath);
-    }
-
+    if (node.attributes?.id) queries.push(`#${node.attributes.id}`);
+    if (node.domPath) queries.push(node.domPath);
     for (const q of queries) {
       try {
         const res = await cdp.send('DOM.querySelector', {
           nodeId: docRoot.nodeId,
           selector: q
         });
-        if (res?.nodeId) {
-          foundId = res.nodeId;
-          break;
-        }
+        if (res?.nodeId) return res.nodeId;
       } catch {
         // Ignore invalid/unresolvable selector and try next fallback
       }
     }
+    return 0;
+  };
 
-    if (foundId && !seenCdpIds.has(foundId)) {
-      seenCdpIds.add(foundId);
-      cdpNodeIds.push({ node, cdpNodeId: foundId });
-      if (node.attributes?.id) rootSelectorCandidates.push(`#${node.attributes.id}`);
+  const addCdpNode = (nodeId, tagName = '', hasListener = false) => {
+    if (!nodeId || seenCdpIds.has(nodeId)) {
+      if (hasListener && nodeId) listenerNodeIds.add(nodeId);
+      return;
+    }
+    seenCdpIds.add(nodeId);
+    if (hasListener) listenerNodeIds.add(nodeId);
+    cdpNodes.push({ nodeId, tagName: tagName.toLowerCase() });
+  };
+
+  // First resolve cluster nodes (to mark listener nodes accurately)
+  for (const node of clusterNodes) {
+    const nid = await queryNodeId(node);
+    if (nid) {
+      addCdpNode(nid, node.type || '', (node.eventListeners?.length || 0) > 0);
     }
   }
 
-  const ruleMap = new Map(); // dedupeKey -> formatted rule block
+  // Then walk EVERY descendant inside each root's live DOM subtree (captures internal wrappers
+  // like .cart-header, .cart-body, .cart-summary, .cart-total-row, .cart-actions even if omitted
+  // from clusters.json)
+  for (const rootNode of rootNodes) {
+    if (rootNode.attributes?.id) rootIdsForSheetScan.push(rootNode.attributes.id);
+    if (rootNode.domPath) rootPathsForSheetScan.push(rootNode.domPath);
+
+    const rootCdpId = await queryNodeId(rootNode);
+    if (!rootCdpId) continue;
+    addCdpNode(rootCdpId, rootNode.type || '', (rootNode.eventListeners?.length || 0) > 0);
+
+    try {
+      const { nodeIds: descIds = [] } = await cdp.send('DOM.querySelectorAll', {
+        nodeId: rootCdpId,
+        selector: '*'
+      });
+      for (const did of descIds) {
+        if (seenCdpIds.has(did)) continue;
+        let tagName = '';
+        try {
+          const desc = await cdp.send('DOM.describeNode', { nodeId: did, depth: 0 });
+          tagName = desc?.node?.nodeName || '';
+        } catch {
+          // ignore
+        }
+        addCdpNode(did, tagName, false);
+      }
+    } catch {
+      // ignore if subtree traversal fails
+    }
+  }
+
+  const ruleMap = new Map(); // normalizedKey -> formatted rule block
   const customPropDefs = new Map(); // '--var' -> value
   const referencedVars = new Set();
   const inheritedBaseProps = new Map(); // font-family, color, line-height
@@ -188,37 +390,36 @@ async function extractCssViaCdp(page, cdp, clusterNodes) {
     }
   };
 
-  const recordMatchedRule = (ruleMatch, mediaFallback = null) => {
-    const rule = ruleMatch?.rule;
-    if (!rule || rule.origin === 'user-agent') return;
-    const selector = rule.selectorList?.text;
-    const cssText = rule.style?.cssText;
+  const recordRule = (selector, cssText, mediaText = null) => {
     if (!selector || !cssText || !cssText.trim()) return;
-
     collectCustomProps(cssText);
     collectVarRefs(cssText);
 
-    const mediaText =
-      mediaFallback ||
-      (Array.isArray(rule.media) && rule.media.length > 0
-        ? rule.media.map((m) => m.text).filter(Boolean).join(', ')
-        : null);
+    // Strip custom-property-only :root declarations since referenced ones emit in :host
+    if (/^\s*:root\s*$/.test(selector)) return;
 
-    // Strip custom-property-only :root declarations since we emit referenced ones in :host
-    const isRootOnly = /^\s*:root\s*$/.test(selector);
-    if (isRootOnly) {
-      return;
-    }
-
-    const key = `${mediaText || ''}|${selector.trim()}|${cssText.trim()}`;
+    const key = buildRuleDedupeKey(selector, cssText, mediaText);
     if (!ruleMap.has(key)) {
       const formatted = formatCssRule(selector, cssText, mediaText);
       if (formatted) ruleMap.set(key, formatted);
     }
   };
 
-  // Fetch matched styles for every resolved cluster node
-  for (const { node, cdpNodeId } of cdpNodeIds) {
+  const recordMatchedRule = (ruleMatch, mediaFallback = null) => {
+    const rule = ruleMatch?.rule;
+    if (!rule || rule.origin === 'user-agent') return;
+    const selector = rule.selectorList?.text;
+    const cssText = rule.style?.cssText;
+    const mediaText =
+      mediaFallback ||
+      (Array.isArray(rule.media) && rule.media.length > 0
+        ? rule.media.map((m) => m.text).filter(Boolean).join(', ')
+        : null);
+    recordRule(selector, cssText, mediaText);
+  };
+
+  // Fetch matched styles for every resolved node across full root subtrees
+  for (const { nodeId: cdpNodeId, tagName } of cdpNodes) {
     let matched;
     try {
       matched = await cdp.send('CSS.getMatchedStylesForNode', { nodeId: cdpNodeId });
@@ -272,7 +473,7 @@ async function extractCssViaCdp(page, cdp, clusterNodes) {
     }
 
     // Capture :hover / :focus / :active rules via CDP forcePseudoState on interactive elements
-    if (['a', 'button', 'input', 'select', 'textarea'].includes(node.type) || node.eventListeners?.length > 0) {
+    if (['a', 'button', 'input', 'select', 'textarea'].includes(tagName) || listenerNodeIds.has(cdpNodeId)) {
       for (const pseudoState of ['hover', 'focus', 'active']) {
         try {
           await cdp.send('CSS.forcePseudoState', {
@@ -305,29 +506,36 @@ async function extractCssViaCdp(page, cdp, clusterNodes) {
     }
   }
 
-  // Also scan accessible document.styleSheets for pseudo-class (:hover/:focus/:active)
-  // and dynamic state-toggle class rules (.is-open, .open, .active, .show, etc.) matching cluster elements
-  const clusterPaths = clusterNodes.map((n) => n.domPath).filter(Boolean);
-  const clusterIds = clusterNodes.map((n) => n.attributes?.id).filter(Boolean);
-  const extraPseudoRules = await page.evaluate(
-    ({ paths, ids }) => {
+  // Scan accessible document.styleSheets for:
+  //  1. :root custom property definitions (fallback so dynamically referenced vars like --danger resolve)
+  //  2. Pseudo-class (:hover/:focus/:active) and dynamic state-class rules matching subtree elements
+  //  3. Any CSS rule matching classes assigned dynamically inside behavior.js
+  const sheetScan = await page.evaluate(
+    ({ rootPaths, rootIds, dynClasses }) => {
       const targetEls = new Set();
-      for (const id of ids) {
-        const el = document.getElementById(id);
-        if (el) targetEls.add(el);
-      }
-      for (const p of paths) {
+      const addSubtree = (el) => {
+        if (!el) return;
+        targetEls.add(el);
+        el.querySelectorAll('*').forEach((desc) => targetEls.add(desc));
+      };
+
+      for (const id of rootIds) addSubtree(document.getElementById(id));
+      for (const p of rootPaths) {
         try {
-          const el = document.querySelector(p);
-          if (el) targetEls.add(el);
+          addSubtree(document.querySelector(p));
         } catch {
           // ignore
         }
       }
 
-      const found = [];
+      const foundRules = [];
+      const rootVars = [];
       const pseudoRe = /:(hover|focus-visible|focus-within|focus|active)\b/gi;
       const stateClassRe = /\.(is-open|is-active|is-visible|is-hidden|open|active|show|visible|expanded|selected)\b/gi;
+      const dynClassPatterns = dynClasses.map((cls) => ({
+        cls,
+        re: new RegExp(`\\.${cls.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_-])`)
+      }));
 
       function scanRules(ruleList, mediaText) {
         if (!ruleList) return;
@@ -336,6 +544,22 @@ async function extractCssViaCdp(page, cdp, clusterNodes) {
             scanRules(rule.cssRules, rule.conditionText || rule.media?.mediaText || null);
           } else if (rule instanceof CSSStyleRule) {
             const sel = rule.selectorText || '';
+            const cssText = rule.style?.cssText || '';
+            if (!sel || !cssText) continue;
+
+            if (/^\s*:root\s*$/.test(sel)) {
+              rootVars.push(cssText);
+              continue;
+            }
+
+            // Match any class assigned dynamically in behavior.js (including hover/compound variants)
+            const matchesDynamicClass = dynClassPatterns.some((p) => p.re.test(sel));
+            if (matchesDynamicClass) {
+              foundRules.push({ selector: sel, cssText, mediaText });
+              continue;
+            }
+
+            // Match pseudo-class or common state-class rules targeting elements inside root subtrees
             const hasPseudo = pseudoRe.test(sel);
             pseudoRe.lastIndex = 0;
             const hasStateClass = stateClassRe.test(sel);
@@ -345,29 +569,25 @@ async function extractCssViaCdp(page, cdp, clusterNodes) {
             const stripped = sel.replace(pseudoRe, '').replace(stateClassRe, '').trim();
             if (!stripped) continue;
 
-            let matchesCluster = false;
+            let matchesSubtree = false;
             for (const part of stripped.split(',')) {
               const candidate = part.trim();
               if (!candidate) continue;
               for (const el of targetEls) {
                 try {
                   if (el.matches(candidate)) {
-                    matchesCluster = true;
+                    matchesSubtree = true;
                     break;
                   }
                 } catch {
                   // ignore unsupported selector
                 }
               }
-              if (matchesCluster) break;
+              if (matchesSubtree) break;
             }
 
-            if (matchesCluster && rule.style?.cssText) {
-              found.push({
-                selector: sel,
-                cssText: rule.style.cssText,
-                mediaText
-              });
+            if (matchesSubtree) {
+              foundRules.push({ selector: sel, cssText, mediaText });
             }
           }
         }
@@ -380,19 +600,20 @@ async function extractCssViaCdp(page, cdp, clusterNodes) {
           // Cross-origin stylesheet; handled via CDP above where possible
         }
       }
-      return found;
+      return { foundRules, rootVars };
     },
-    { paths: clusterPaths, ids: clusterIds }
+    {
+      rootPaths: rootPathsForSheetScan,
+      rootIds: rootIdsForSheetScan,
+      dynClasses: dynamicClasses
+    }
   );
 
-  for (const extra of extraPseudoRules) {
-    collectCustomProps(extra.cssText);
-    collectVarRefs(extra.cssText);
-    const key = `${extra.mediaText || ''}|${extra.selector.trim()}|${extra.cssText.trim()}`;
-    if (!ruleMap.has(key)) {
-      const formatted = formatCssRule(extra.selector, extra.cssText, extra.mediaText);
-      if (formatted) ruleMap.set(key, formatted);
-    }
+  for (const varsCss of sheetScan.rootVars) {
+    collectCustomProps(varsCss);
+  }
+  for (const extra of sheetScan.foundRules) {
+    recordRule(extra.selector, extra.cssText, extra.mediaText);
   }
 
   // Transitive closure of referenced CSS custom properties (--*)
@@ -413,7 +634,7 @@ async function extractCssViaCdp(page, cdp, clusterNodes) {
     }
   }
 
-  // Build final styles.css with :host custom properties + base reset + matched rules
+  // Build final styles.css with :host custom properties + base reset + shim helper + matched rules
   const hostLines = ['  display: block;', '  box-sizing: border-box;'];
   for (const [prop, val] of inheritedBaseProps.entries()) {
     if (prop !== 'box-sizing') hostLines.push(`  ${prop}: ${val};`);
@@ -426,6 +647,7 @@ async function extractCssViaCdp(page, cdp, clusterNodes) {
     `/* Extracted by Stratum staticExtractor via CDP (${ruleMap.size} rules, ${resolvedVars.size} custom properties) */`,
     `:host {\n${hostLines.join('\n')}\n}`,
     `*, *::before, *::after {\n  box-sizing: border-box;\n}`,
+    `[data-stratum-shim="true"] {\n  display: contents;\n}`,
     ...ruleMap.values()
   ];
 
@@ -433,25 +655,28 @@ async function extractCssViaCdp(page, cdp, clusterNodes) {
     css: sections.join('\n\n') + '\n',
     ruleCount: ruleMap.size,
     customPropertyCount: resolvedVars.size,
-    resolvedNodeCount: cdpNodeIds.length
+    resolvedNodeCount: cdpNodes.length,
+    dynamicClassesMatched: dynamicClasses
   };
 }
 
 /**
  * Serializes top-level cluster root element HTML cleanly from the live page,
- * stripping <script>/<style>/<noscript> tags and absolutizing relative URLs for remote sources.
+ * stripping <script>/<style>/<noscript> tags, absolutizing relative URLs for remote sources,
+ * and wrapping roots in minimal data-stratum-shim containers when behavior.js queries
+ * cross-cluster ancestors via .closest('<selector>').
  */
-async function extractRootMarkup(page, rootNodes, isRemote) {
+async function extractRootMarkup(page, rootNodes, isRemote, closestSelectors = []) {
   const descriptors = rootNodes.map((n) => ({
     id: n.attributes?.id || null,
     domPath: n.domPath,
     fallbackTag: n.type
   }));
 
-  const htmlParts = await page.evaluate(
-    ({ roots, resolveRelative }) => {
+  const { htmlParts, shimCount } = await page.evaluate(
+    ({ roots, resolveRelative, closestSels }) => {
       const baseHref = document.baseURI;
-      const results = [];
+      const liveRoots = [];
 
       function absolutize(raw) {
         if (!raw) return raw;
@@ -481,8 +706,46 @@ async function extractRootMarkup(page, rootNodes, isRemote) {
             el = null;
           }
         }
-        if (!el) continue;
+        if (el) liveRoots.push(el);
+      }
 
+      const isInsideAnyRoot = (candidate) =>
+        liveRoots.some((r) => r === candidate || r.contains(candidate));
+
+      function buildShimElement(ancestor, selector) {
+        // Use explicit tag name if selector requires one (e.g. article.product-card); otherwise div
+        const tagMatch = selector.trim().match(/^([a-zA-Z][a-zA-Z0-9-]*)/);
+        const tagName = tagMatch ? tagMatch[1].toLowerCase() : 'div';
+        const shim = document.createElement(tagName);
+
+        // Preserve classes from the live ancestor (always covering any selector classes)
+        const cls = ancestor.getAttribute('class');
+        if (cls && cls.trim()) {
+          shim.setAttribute('class', cls.trim());
+        }
+
+        // Preserve ID only if the .closest() selector explicitly targets #id
+        const idMatch = selector.match(/#([A-Za-z0-9_-]+)/);
+        if (idMatch && ancestor.id === idMatch[1]) {
+          shim.setAttribute('id', ancestor.id);
+        }
+
+        shim.setAttribute('data-stratum-shim', 'true');
+
+        // Copy all data-* attributes from the cross-cluster ancestor
+        for (const attr of ancestor.attributes) {
+          if (attr.name.startsWith('data-') && attr.name !== 'data-stratum-shim') {
+            shim.setAttribute(attr.name, attr.value);
+          }
+        }
+
+        return shim;
+      }
+
+      const results = [];
+      let totalShims = 0;
+
+      for (const el of liveRoots) {
         const clone = el.cloneNode(true);
         clone.querySelectorAll('script, style, noscript').forEach((bad) => bad.remove());
 
@@ -497,14 +760,47 @@ async function extractRootMarkup(page, rootNodes, isRemote) {
           }
         }
 
-        results.push(clone.outerHTML);
+        // Find unique cross-cluster ancestors matched by .closest('<selector>') calls
+        const matchedAncestors = [];
+        const seenAnc = new Set();
+        for (const sel of closestSels) {
+          try {
+            // Check both the root element and descendants inside the root
+            const candidates = [el, ...el.querySelectorAll('*')];
+            for (const item of candidates) {
+              const anc = item.closest(sel);
+              if (anc && !isInsideAnyRoot(anc) && !seenAnc.has(anc)) {
+                seenAnc.add(anc);
+                matchedAncestors.push({ anc, sel });
+              }
+            }
+          } catch {
+            // Ignore invalid selector
+          }
+        }
+
+        // Sort innermost ancestor first so wrapping preserves real DOM nesting order
+        matchedAncestors.sort((a, b) => (a.anc.contains(b.anc) ? 1 : -1));
+
+        let wrapped = clone;
+        for (const { anc, sel } of matchedAncestors) {
+          const shim = buildShimElement(anc, sel);
+          shim.appendChild(wrapped);
+          wrapped = shim;
+          totalShims += 1;
+        }
+
+        results.push(wrapped.outerHTML);
       }
-      return results;
+      return { htmlParts: results, shimCount: totalShims };
     },
-    { roots: descriptors, resolveRelative: isRemote }
+    { roots: descriptors, resolveRelative: isRemote, closestSels: closestSelectors }
   );
 
-  return htmlParts.join('\n\n') + '\n';
+  return {
+    markup: htmlParts.join('\n\n') + '\n',
+    shimCount
+  };
 }
 
 function selectorMatchesCluster(selector, clusterIds, clusterClasses) {
@@ -963,30 +1259,34 @@ export async function extractCluster({
     await cdp.send('DOM.enable');
     await cdp.send('CSS.enable');
 
-    const [cssResult, markup, inlineScripts] = await Promise.all([
-      extractCssViaCdp(page, cdp, clusterNodes),
-      extractRootMarkup(page, rootNodes, isRemote),
-      page.evaluate(() =>
-        Array.from(document.querySelectorAll('script'))
-          .filter((s) => {
-            if (s.hasAttribute('src')) return false;
-            const t = (s.getAttribute('type') || '').trim().toLowerCase();
-            return t === '' || t === 'text/javascript' || t === 'application/javascript' || t === 'module';
-          })
-          .map((s, idx) => ({
-            code: s.textContent || '',
-            origin: 'inline',
-            label: `inline script #${idx + 1}`
-          }))
-      )
-    ]);
+    const inlineScripts = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('script'))
+        .filter((s) => {
+          if (s.hasAttribute('src')) return false;
+          const t = (s.getAttribute('type') || '').trim().toLowerCase();
+          return t === '' || t === 'text/javascript' || t === 'application/javascript' || t === 'module';
+        })
+        .map((s, idx) => ({
+          code: s.textContent || '',
+          origin: 'inline',
+          label: `inline script #${idx + 1}`
+        }))
+    );
 
+    // Slice behavior.js first so dynamic classes and .closest() selectors inform CSS & HTML extraction
     const behaviorResult = sliceBehaviorJs(
       [...inlineScripts, ...externalScripts],
       clusterIds,
       clusterClasses,
       clusterNodes
     );
+    const { dynamicClasses, closestSelectors } = inspectBehaviorAst(behaviorResult.js);
+
+    const [cssResult, markupResult] = await Promise.all([
+      extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynamicClasses),
+      extractRootMarkup(page, rootNodes, isRemote, closestSelectors)
+    ]);
+    const markup = markupResult.markup;
 
     const vaultPath = path.resolve(process.cwd(), vaultDir, finalSlug);
     const sourceDir = path.join(vaultPath, 'source');
@@ -1024,6 +1324,8 @@ export async function extractCluster({
         cssRules: cssResult.ruleCount,
         customProperties: cssResult.customPropertyCount,
         resolvedCdpNodes: cssResult.resolvedNodeCount,
+        dynamicClasses: dynamicClasses.length,
+        shimWrappers: markupResult.shimCount,
         jsStatements: behaviorResult.statementCount
       },
       files: {
@@ -1040,7 +1342,7 @@ export async function extractCluster({
     console.log(`Extracted cluster ${numericClusterId} (${clusterNodes.length} nodes) -> ${path.relative(process.cwd(), vaultPath)}/`);
     console.log(`  sourceUrl: ${manifest.sourceUrl}`);
     console.log(`  custom element: <${tagName}></${tagName}>`);
-    console.log(`  CSS: ${cssResult.ruleCount} rules, ${cssResult.customPropertyCount} :host vars | JS: ${behaviorResult.statementCount} sliced statements`);
+    console.log(`  CSS: ${cssResult.ruleCount} rules, ${cssResult.customPropertyCount} :host vars (${cssResult.resolvedNodeCount} subtree nodes) | Shims: ${markupResult.shimCount} | JS: ${behaviorResult.statementCount} sliced statements`);
     console.log(`  bundle: ${path.relative(process.cwd(), bundlePath)}`);
 
     return {

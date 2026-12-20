@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Hostile Host Site Test</title>
+  <style>
+    /* Deliberately aggressive host styles that should NOT leak into the widget */
+    * { font-family: "Comic Sans MS", cursive !important; }
+    body { background: #1e1b4b; color: #fde047; padding: 40px; }
+    button { background: red !important; color: yellow !important; border-radius: 0 !important; }
+  </style>
+</head>
+<body>
+  <h1>Unrelated Host Website</h1>
+  <button>Host Page Button (Should Be Red)</button>
+  <hr style="margin: 24px 0;" />
+
+  <!-- Dropped-in Stratum Web Component -->
+  <stratum-cart-drawer></stratum-cart-drawer>
+  <script src="/vault/cart-drawer/dist/widget.bundle.js"></script>
+</body>
+</html>

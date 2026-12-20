@@ -9,8 +9,10 @@ export const DEFAULT_WEIGHTS = {
   visualProximity: 0.10
 };
 
-export const MAX_DOM_HOPS = 4;
+export const MAX_DOM_HOPS = 2;
 export const VISUAL_RADIUS = 60;
+export const MAX_CLASS_FREQUENCY_RATIO = 0.20;
+export const MAX_WEAK_EDGES_PER_NODE = 5;
 
 function round4(n) {
   return Math.round(n * 10000) / 10000;
@@ -54,7 +56,14 @@ function hasPositiveBox(node) {
  *   - connected by an eventBinding or dataBinding reference, OR
  *   - within a tight bounding-box radius (visualRadius).
  */
-function generateCandidates(nodes, edges, nodeMap, maxDomHops, visualRadius) {
+function generateCandidates(
+  nodes,
+  edges,
+  nodeMap,
+  maxDomHops,
+  visualRadius,
+  maxClassFrequencyRatio
+) {
   const candidates = new Map(); // pairKey -> { a, b, domHops, sharedClasses, reasons }
 
   const ensureCandidate = (id1, id2) => {
@@ -111,16 +120,36 @@ function generateCandidates(nodes, edges, nodeMap, maxDomHops, visualRadius) {
     }
   }
 
-  // 2. Inverted index of CSS classes
+  // 2. Inverted index of CSS classes (ignoring ultra-common classes on > 20% of nodes)
+  const classFrequency = new Map();
+  const rawNodeClasses = new Map();
+  for (const node of nodes) {
+    const clsSet = getClassSet(node);
+    rawNodeClasses.set(node.id, clsSet);
+    for (const cls of clsSet) {
+      classFrequency.set(cls, (classFrequency.get(cls) || 0) + 1);
+    }
+  }
+
+  const maxClassCount = nodes.length * maxClassFrequencyRatio;
+  const ignoredClasses = new Set();
+  for (const [cls, count] of classFrequency.entries()) {
+    if (count > maxClassCount) {
+      ignoredClasses.add(cls);
+    }
+  }
+
   const classIndex = new Map(); // className -> nodeId[]
   const nodeClasses = new Map(); // nodeId -> Set<className>
   for (const node of nodes) {
-    const clsSet = getClassSet(node);
-    nodeClasses.set(node.id, clsSet);
-    for (const cls of clsSet) {
+    const filtered = new Set();
+    for (const cls of rawNodeClasses.get(node.id)) {
+      if (ignoredClasses.has(cls)) continue;
+      filtered.add(cls);
       if (!classIndex.has(cls)) classIndex.set(cls, []);
       classIndex.get(cls).push(node.id);
     }
+    nodeClasses.set(node.id, filtered);
   }
 
   for (const [, memberIds] of classIndex.entries()) {
@@ -197,7 +226,7 @@ function generateCandidates(nodes, edges, nodeMap, maxDomHops, visualRadius) {
     }
   }
 
-  return { candidates, nodeClasses };
+  return { candidates, nodeClasses, ignoredClasses: [...ignoredClasses] };
 }
 
 /**
@@ -207,6 +236,8 @@ export function buildGraph(topology, options = {}) {
   const weights = { ...DEFAULT_WEIGHTS, ...(options.weights || {}) };
   const maxDomHops = options.maxDomHops ?? MAX_DOM_HOPS;
   const visualRadius = options.visualRadius ?? VISUAL_RADIUS;
+  const maxClassFrequencyRatio = options.maxClassFrequencyRatio ?? MAX_CLASS_FREQUENCY_RATIO;
+  const maxWeakEdgesPerNode = options.maxWeakEdgesPerNode ?? MAX_WEAK_EDGES_PER_NODE;
   const excludeBody = options.excludeBody ?? true;
 
   const allNodes = topology.nodes || [];
@@ -233,24 +264,17 @@ export function buildGraph(topology, options = {}) {
     });
   }
 
-  const { candidates, nodeClasses } = generateCandidates(
+  const { candidates, nodeClasses, ignoredClasses } = generateCandidates(
     nodes,
     rawEdges,
     nodeMap,
     maxDomHops,
-    visualRadius
+    visualRadius,
+    maxClassFrequencyRatio
   );
 
-  const builtEdges = [];
-  const edgeCountsByType = {
-    domParent: 0,
-    classShare: 0,
-    eventBinding: 0,
-    dataBinding: 0,
-    visualNear: 0
-  };
-
-  let edgeIdx = 1;
+  const scoredEdges = [];
+  let candidateIdx = 1;
   for (const entry of candidates.values()) {
     const nodeA = nodeMap.get(entry.a);
     const nodeB = nodeMap.get(entry.b);
@@ -354,8 +378,11 @@ export function buildGraph(topology, options = {}) {
       );
     }
 
-    const edgeRecord = {
-      id: `edge-${edgeIdx}`,
+    const isDirectDom = entry.domParentEdge;
+    const isMustKeep = isDirectDom || eventReference > 0 || dataBinding > 0;
+
+    scoredEdges.push({
+      sortKey: candidateIdx,
       source: entry.a,
       target: entry.b,
       type: dominantType,
@@ -368,13 +395,76 @@ export function buildGraph(topology, options = {}) {
         eventReference,
         dataBinding,
         visualProximity: round4(visualProximity)
-      }
+      },
+      isMustKeep
+    });
+    candidateIdx += 1;
+  }
+
+  // Keep all direct domParent (distance 1), eventBinding, and dataBinding edges.
+  // Also keep distance-2 domParent edges, while capping weaker classShare and visualNear
+  // edges to the top-N strongest neighbors per node.
+  const builtEdges = [];
+  const edgeCountsByType = {
+    domParent: 0,
+    classShare: 0,
+    eventBinding: 0,
+    dataBinding: 0,
+    visualNear: 0
+  };
+  const weakCounts = {
+    classShare: new Map(),
+    visualNear: new Map()
+  };
+  let cappedWeakEdges = 0;
+
+  const mustKeepEdges = [];
+  const weakEdges = [];
+  for (const edge of scoredEdges) {
+    if (edge.isMustKeep || edge.type === 'domParent') {
+      mustKeepEdges.push(edge);
+    } else if (edge.type === 'classShare' || edge.type === 'visualNear') {
+      weakEdges.push(edge);
+    } else {
+      mustKeepEdges.push(edge);
+    }
+  }
+
+  weakEdges.sort((a, b) => b.weight - a.weight || a.sortKey - b.sortKey);
+
+  const acceptedEdges = [...mustKeepEdges];
+  for (const edge of weakEdges) {
+    const bucket = weakCounts[edge.type];
+    const countA = bucket.get(edge.source) || 0;
+    const countB = bucket.get(edge.target) || 0;
+    if (countA < maxWeakEdgesPerNode && countB < maxWeakEdgesPerNode) {
+      bucket.set(edge.source, countA + 1);
+      bucket.set(edge.target, countB + 1);
+      acceptedEdges.push(edge);
+    } else {
+      cappedWeakEdges += 1;
+    }
+  }
+
+  acceptedEdges.sort((a, b) => a.sortKey - b.sortKey);
+
+  let edgeIdx = 1;
+  for (const raw of acceptedEdges) {
+    const edgeRecord = {
+      id: `edge-${edgeIdx}`,
+      source: raw.source,
+      target: raw.target,
+      type: raw.type,
+      weight: raw.weight,
+      confidence: raw.confidence,
+      evidence: raw.evidence,
+      signals: raw.signals
     };
     edgeIdx += 1;
 
     graph.addEdgeWithKey(edgeRecord.id, edgeRecord.source, edgeRecord.target, edgeRecord);
     builtEdges.push(edgeRecord);
-    edgeCountsByType[dominantType] += 1;
+    edgeCountsByType[edgeRecord.type] += 1;
   }
 
   const totalPossiblePairs = (nodes.length * (nodes.length - 1)) / 2;
@@ -392,11 +482,15 @@ export function buildGraph(topology, options = {}) {
       totalPossiblePairs,
       candidatePairs,
       preFilterSavingsPct,
+      cappedWeakEdges,
+      ignoredClasses,
       edgeCount: builtEdges.length,
       edgeCountsByType,
       weights,
       maxDomHops,
-      visualRadius
+      visualRadius,
+      maxClassFrequencyRatio,
+      maxWeakEdgesPerNode
     }
   };
 }

@@ -49,12 +49,14 @@
       display: flex;
       align-items: center;
       gap: 10px;
+      min-width: 0;
     }
 
     .brand h1 {
       font-size: 1rem;
       font-weight: 700;
       letter-spacing: -0.01em;
+      white-space: nowrap;
     }
 
     .stat-pills {
@@ -71,6 +73,7 @@
       background-color: var(--surface);
       border: 1px solid var(--border);
       color: var(--muted);
+      white-space: nowrap;
     }
 
     .pill strong {
@@ -82,6 +85,34 @@
       display: flex;
       align-items: center;
       gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .segmented {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+      background-color: var(--surface);
+    }
+
+    .segmented button {
+      padding: 5px 10px;
+      font-size: 0.78rem;
+      font-weight: 500;
+      color: var(--muted);
+      background: transparent;
+      border: none;
+      cursor: pointer;
+    }
+
+    .segmented button + button {
+      border-left: 1px solid var(--border);
+    }
+
+    .segmented button.active {
+      background-color: rgba(56, 189, 248, 0.2);
+      color: #ffffff;
     }
 
     .btn {
@@ -93,11 +124,314 @@
       border: 1px solid var(--border);
       border-radius: 6px;
       cursor: pointer;
+      white-space: nowrap;
     }
 
     .btn:hover {
       border-color: var(--accent);
       color: #ffffff;
+    }
+
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background-color: #2563eb;
+      border-color: #3b82f6;
+      color: #ffffff;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background-color: #1d4ed8;
+      border-color: #60a5fa;
+    }
+
+    .spinner {
+      width: 12px;
+      height: 12px;
+      border: 2px solid rgba(255, 255, 255, 0.35);
+      border-top-color: #ffffff;
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+      display: inline-block;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    /* Vault Dropdown */
+    .vault-menu-wrap {
+      position: relative;
+    }
+
+    .vault-dropdown {
+      position: absolute;
+      right: 0;
+      top: calc(100% + 6px);
+      width: 310px;
+      max-height: 360px;
+      overflow-y: auto;
+      background-color: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      padding: 6px;
+      z-index: 60;
+      display: none;
+    }
+
+    .vault-dropdown.open {
+      display: block;
+    }
+
+    .vault-item {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      padding: 8px 10px;
+      color: var(--text);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .vault-item:hover {
+      background-color: var(--surface);
+      border-color: var(--border);
+    }
+
+    .vault-item-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--accent);
+    }
+
+    .vault-item-meta {
+      font-size: 0.72rem;
+      color: var(--muted);
+    }
+
+    .vault-empty {
+      padding: 12px 10px;
+      font-size: 0.8rem;
+      color: var(--muted);
+      text-align: center;
+    }
+
+    /* Lazy-Loaded Sandbox Modal / Drawer */
+    .sandbox-backdrop {
+      position: fixed;
+      inset: 0;
+      background-color: rgba(2, 6, 23, 0.74);
+      backdrop-filter: blur(3px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      z-index: 100;
+    }
+
+    .sandbox-modal {
+      width: min(1120px, 100%);
+      height: min(86vh, 820px);
+      background-color: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .sandbox-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      background-color: #0b1120;
+      flex-wrap: wrap;
+    }
+
+    .sandbox-title-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .sandbox-title {
+      font-family: var(--mono);
+      font-size: 0.92rem;
+      font-weight: 700;
+      color: #ffffff;
+    }
+
+    .sandbox-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .sandbox-tabs {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 16px;
+      border-bottom: 1px solid var(--border);
+      background-color: var(--panel);
+    }
+
+    .sandbox-tab {
+      padding: 5px 12px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .sandbox-tab:hover {
+      color: var(--text);
+      background-color: var(--surface);
+    }
+
+    .sandbox-tab.active {
+      color: #ffffff;
+      background-color: rgba(56, 189, 248, 0.16);
+      border-color: var(--accent);
+    }
+
+    .sandbox-body {
+      flex: 1;
+      min-height: 0;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      background-color: #0b1120;
+    }
+
+    .sandbox-iframe {
+      width: 100%;
+      height: 100%;
+      border: none;
+      background-color: #f8fafc;
+    }
+
+    .sandbox-code-wrap {
+      flex: 1;
+      overflow: auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .sandbox-code {
+      margin: 0;
+      padding: 14px;
+      border-radius: 8px;
+      background-color: #0f172a;
+      border: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      line-height: 1.5;
+      color: #e2e8f0;
+      white-space: pre;
+      overflow-x: auto;
+      flex: 1;
+    }
+
+    .sandbox-error {
+      padding: 18px;
+      color: #fecaca;
+      background-color: rgba(127, 29, 29, 0.35);
+      border: 1px solid #ef4444;
+      border-radius: 8px;
+      margin: 16px;
+      font-size: 0.85rem;
+      line-height: 1.5;
+    }
+
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      background-color: #0f172a;
+      border: 1px solid var(--accent);
+      color: #f8fafc;
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 0.8rem;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      z-index: 200;
+    }
+
+    /* Cluster Tab Bar */
+    .tabbar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 14px;
+      background-color: #0b1120;
+      border-bottom: 1px solid var(--border);
+      overflow-x: auto;
+      flex-shrink: 0;
+    }
+
+    .tabbar::-webkit-scrollbar {
+      height: 5px;
+    }
+
+    .tabbar::-webkit-scrollbar-thumb {
+      background-color: var(--border);
+      border-radius: 3px;
+    }
+
+    .tab-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background-color: var(--panel);
+      color: var(--muted);
+      font-size: 0.78rem;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .tab-btn:hover {
+      color: var(--text);
+      border-color: #475569;
+    }
+
+    .tab-btn.active {
+      color: #ffffff;
+      background-color: rgba(56, 189, 248, 0.14);
+      border-color: var(--tab-accent, var(--accent));
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
     }
 
     /* Main Workspace */
@@ -111,6 +445,7 @@
       flex: 1;
       position: relative;
       background: radial-gradient(circle at 30% 25%, #172036 0%, #0f172a 70%);
+      min-width: 0;
     }
 
     #cy {
@@ -123,28 +458,20 @@
       left: 14px;
       bottom: 14px;
       display: flex;
-      flex-direction: column;
-      gap: 8px;
+      flex-wrap: wrap;
+      gap: 6px;
       background-color: rgba(17, 24, 39, 0.9);
       border: 1px solid var(--border);
       border-radius: 8px;
-      padding: 10px 12px;
-      max-width: 340px;
+      padding: 8px 10px;
       backdrop-filter: blur(4px);
-    }
-
-    .legend-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      align-items: center;
     }
 
     .legend-chip {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      font-size: 0.75rem;
+      font-size: 0.74rem;
       padding: 3px 8px;
       border-radius: 6px;
       background-color: var(--surface);
@@ -155,11 +482,11 @@
 
     .legend-chip.active {
       border-color: var(--accent);
-      background-color: rgba(56, 189, 248, 0.16);
+      background-color: rgba(56, 189, 248, 0.14);
     }
 
     .legend-chip.dimmed {
-      opacity: 0.45;
+      opacity: 0.42;
     }
 
     .swatch {
@@ -202,7 +529,7 @@
 
     /* Side Panel */
     .sidebar {
-      width: 360px;
+      width: 350px;
       flex-shrink: 0;
       background-color: var(--panel);
       border-left: 1px solid var(--border);
@@ -212,21 +539,21 @@
     }
 
     .sidebar-section {
-      padding: 14px 16px;
+      padding: 13px 15px;
       border-bottom: 1px solid var(--border);
     }
 
     .sidebar-scroll {
       flex: 1;
       overflow-y: auto;
-      padding: 14px 16px;
+      padding: 13px 15px;
     }
 
     .section-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      margin-bottom: 10px;
+      margin-bottom: 9px;
     }
 
     .section-title {
@@ -265,21 +592,21 @@
 
     .slider-val {
       font-family: var(--mono);
-      font-size: 0.75rem;
+      font-size: 0.74rem;
       color: var(--accent);
       text-align: right;
     }
 
     .slider-note {
-      margin-top: 8px;
-      font-size: 0.72rem;
+      margin-top: 7px;
+      font-size: 0.71rem;
       color: var(--muted);
       line-height: 1.35;
     }
 
     /* Inspector */
     .empty-hint {
-      font-size: 0.85rem;
+      font-size: 0.84rem;
       color: var(--muted);
       line-height: 1.5;
     }
@@ -346,7 +673,7 @@
 
     .mono-box {
       font-family: var(--mono);
-      font-size: 0.76rem;
+      font-size: 0.75rem;
       background-color: var(--surface);
       border: 1px solid var(--border);
       border-radius: 6px;
@@ -364,7 +691,7 @@
     }
 
     .evidence-list li {
-      font-size: 0.8rem;
+      font-size: 0.79rem;
       line-height: 1.4;
       background-color: var(--surface);
       border: 1px solid var(--border);
@@ -376,7 +703,7 @@
     .signal-table {
       width: 100%;
       border-collapse: collapse;
-      font-size: 0.78rem;
+      font-size: 0.77rem;
     }
 
     .signal-table td {
@@ -394,7 +721,7 @@
       display: inline-flex;
       align-items: center;
       gap: 5px;
-      font-size: 0.76rem;
+      font-size: 0.75rem;
       font-family: var(--mono);
       padding: 3px 8px;
       margin: 0 5px 5px 0;
@@ -410,7 +737,7 @@
     }
 
     .kv-list {
-      font-size: 0.78rem;
+      font-size: 0.77rem;
       color: #cbd5e1;
       display: grid;
       grid-template-columns: auto 1fr;
@@ -437,21 +764,28 @@
       </div>
     </div>
     <div class="toolbar-actions">
+      <div class="segmented" role="group" aria-label="Layout mode">
+        <button id="btn-layout-force" type="button" class="active">Force</button>
+        <button id="btn-layout-tree" type="button">Tree</button>
+      </div>
+      <button class="btn btn-primary" id="btn-extract-cluster" type="button" style="display:none">Extract &amp; Sandbox</button>
+      <div class="vault-menu-wrap">
+        <button class="btn" id="btn-vault" type="button">Vault (0)</button>
+        <div class="vault-dropdown" id="vault-dropdown"></div>
+      </div>
       <button class="btn" id="btn-relayout" type="button">Re-layout</button>
       <button class="btn" id="btn-fit" type="button">Fit</button>
+      <button class="btn" id="btn-save-png" type="button">Save PNG</button>
       <button class="btn" id="btn-clear" type="button">Reset Filter</button>
     </div>
   </header>
 
+  <nav class="tabbar" id="cluster-tabs" aria-label="Cluster views"></nav>
+
   <main class="workspace">
     <section class="canvas-wrap">
       <div id="cy"></div>
-
-      <div class="legend-overlay">
-        <div class="legend-row" id="cluster-legend"></div>
-        <div class="legend-row" id="edge-legend"></div>
-      </div>
-
+      <div class="legend-overlay" id="edge-legend"></div>
       <div class="error-banner" id="error-banner"></div>
     </section>
 
@@ -524,6 +858,8 @@
       { key: 'visualProximity', edgeType: 'visualNear', label: 'w5 Visual Near' }
     ];
 
+    const ALWAYS_VISIBLE_EDGE_TYPES = new Set(['eventBinding', 'dataBinding']);
+
     let cy = null;
     let graphData = null;
     let baseWeights = {};
@@ -531,9 +867,27 @@
     let defaultMinEdgeWeight = 0.25;
     let minEdgeWeight = 0.25;
     let isLargeGraph = false;
-    let activeClusterId = null;
+    let activeClusterId = null; // null === Overview (All)
+    let layoutMode = 'force'; // 'force' | 'tree'
+    let hoveredNodeId = null;
+    let selectedElementId = null;
+    let vaultItems = [];
+    let isExtracting = false;
+    let sandboxModalEl = null;
+    let sandboxCanvasTheme = 'light'; // 'light' | 'dark'
     const enabledEdgeTypes = new Set(Object.keys(EDGE_COLORS));
-    const ALWAYS_VISIBLE_EDGE_TYPES = new Set(['eventBinding', 'dataBinding']);
+
+    function getClusterColor(communityId) {
+      return CLUSTER_COLORS[Math.abs(Number(communityId) || 0) % CLUSTER_COLORS.length];
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
 
     function shortLabel(node) {
       const raw = node.label || (node.attributes?.id ? `#${node.attributes.id}` : node.type);
@@ -547,18 +901,6 @@
       if (hasId) return 36;
       if (hasListener) return 32;
       return 28;
-    }
-
-    function getClusterColor(communityId) {
-      return CLUSTER_COLORS[Math.abs(Number(communityId) || 0) % CLUSTER_COLORS.length];
-    }
-
-    function escapeHtml(str) {
-      return String(str ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
     }
 
     function computeWeightedEdge(signals, weights) {
@@ -605,33 +947,355 @@
       `;
     }
 
-    function renderLegends() {
-      const clusterLegend = document.getElementById('cluster-legend');
-      clusterLegend.innerHTML = '';
+    function renderClusterTabs() {
+      const tabbar = document.getElementById('cluster-tabs');
+      tabbar.innerHTML = '';
 
-      for (const cluster of graphData.clusters) {
-        const chip = document.createElement('button');
-        chip.type = 'button';
-        chip.className = 'legend-chip';
-        chip.dataset.clusterId = String(cluster.id);
+      const overviewBtn = document.createElement('button');
+      overviewBtn.type = 'button';
+      overviewBtn.className = 'tab-btn';
+      overviewBtn.dataset.clusterTab = 'all';
+      overviewBtn.style.setProperty('--tab-accent', '#38bdf8');
+      overviewBtn.innerHTML = `Overview (All) <span style="color:var(--muted)">(${graphData.meta.nodeCount})</span>`;
+      overviewBtn.addEventListener('click', () => selectClusterTab(null));
+      tabbar.appendChild(overviewBtn);
+
+      const orderedClusters = [...graphData.clusters].sort((a, b) => a.id - b.id);
+      for (const cluster of orderedClusters) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'tab-btn';
+        btn.dataset.clusterTab = String(cluster.id);
+        const color = getClusterColor(cluster.id);
         const rootText = cluster.roots?.[0] || `Cluster ${cluster.id}`;
-        chip.innerHTML = `
-          <span class="swatch" style="background:${getClusterColor(cluster.id)}"></span>
+        btn.style.setProperty('--tab-accent', color);
+        btn.innerHTML = `
+          <span class="swatch" style="background:${color}"></span>
           <span>C${cluster.id} · ${escapeHtml(rootText)} (${cluster.size})</span>
         `;
-        chip.addEventListener('click', () => {
-          activeClusterId = activeClusterId === cluster.id ? null : cluster.id;
-          applyFilters();
-        });
-        clusterLegend.appendChild(chip);
+        btn.addEventListener('click', () => selectClusterTab(cluster.id));
+        tabbar.appendChild(btn);
       }
 
+      syncActiveTabButton();
+    }
+
+    function syncActiveTabButton() {
+      document.querySelectorAll('#cluster-tabs .tab-btn').forEach((btn) => {
+        const target = activeClusterId === null ? 'all' : String(activeClusterId);
+        btn.classList.toggle('active', btn.dataset.clusterTab === target);
+      });
+      const extractBtn = document.getElementById('btn-extract-cluster');
+      if (extractBtn) {
+        extractBtn.style.display = activeClusterId === null ? 'none' : 'inline-flex';
+      }
+    }
+
+    function showToast(message) {
+      const existing = document.querySelector('.toast');
+      if (existing) existing.remove();
+      const el = document.createElement('div');
+      el.className = 'toast';
+      el.textContent = message;
+      document.body.appendChild(el);
+      setTimeout(() => el.remove(), 2200);
+    }
+
+    async function copyText(text, successMsg = 'Copied to clipboard') {
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(successMsg);
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+        showToast(successMsg);
+      }
+    }
+
+    function buildEmbedSnippet(item) {
+      const tagName = item.tagName || `stratum-${item.slug}`;
+      const bundleUrl = `${window.location.origin}/vault/${item.slug}/dist/widget.bundle.js`;
+      return `<script src="${bundleUrl}"><\/script>\n<${tagName}></${tagName}>`;
+    }
+
+    function buildSandboxSrcDoc(item, theme) {
+      const tagName = item.tagName || `stratum-${item.slug}`;
+      const bundleUrl = `${window.location.origin}/vault/${item.slug}/dist/widget.bundle.js?v=${Date.now()}`;
+      const bg = theme === 'dark' ? '#0f172a' : '#f8fafc';
+      const fg = theme === 'dark' ? '#e2e8f0' : '#0f172a';
+      return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      min-height: 100vh;
+      background-color: ${bg};
+      color: ${fg};
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+  </style>
+</head>
+<body>
+  <script src="${bundleUrl}"><\/script>
+  <${tagName}></${tagName}>
+</body>
+</html>`;
+    }
+
+    function unmountSandboxModal() {
+      if (sandboxModalEl) {
+        sandboxModalEl.remove();
+        sandboxModalEl = null;
+      }
+    }
+
+    async function openSandboxModal(item) {
+      unmountSandboxModal();
+      const slug = item.slug;
+      const tagName = item.tagName || `stratum-${slug}`;
+      const confidence = item.confidence || 'static';
+      const paths = item.paths || {
+        markup: `/vault/${slug}/source/markup.html`,
+        styles: `/vault/${slug}/source/styles.css`,
+        behavior: `/vault/${slug}/source/behavior.js`,
+        bundle: `/vault/${slug}/dist/widget.bundle.js`
+      };
+      const embedSnippet = buildEmbedSnippet(item);
+
+      const backdrop = document.createElement('div');
+      backdrop.className = 'sandbox-backdrop';
+      backdrop.innerHTML = `
+        <div class="sandbox-modal" role="dialog" aria-modal="true" aria-label="Sandbox preview for ${escapeHtml(tagName)}">
+          <div class="sandbox-header">
+            <div class="sandbox-title-group">
+              <span class="sandbox-title">&lt;${escapeHtml(tagName)}&gt;</span>
+              <span class="badge ${escapeHtml(confidence)}">confidence: ${escapeHtml(confidence)}</span>
+              <span class="badge">${item.nodeCount ?? 0} nodes</span>
+              ${item.sourceUrl ? `<span class="badge" title="${escapeHtml(item.sourceUrl)}">${escapeHtml(String(item.sourceUrl).slice(0, 48))}</span>` : ''}
+            </div>
+            <div class="sandbox-actions">
+              <div class="segmented" role="group" aria-label="Sandbox canvas theme">
+                <button type="button" data-canvas-theme="light" class="${sandboxCanvasTheme === 'light' ? 'active' : ''}">Light</button>
+                <button type="button" data-canvas-theme="dark" class="${sandboxCanvasTheme === 'dark' ? 'active' : ''}">Dark</button>
+              </div>
+              <button type="button" class="btn" data-action="copy-embed">Copy Embed Snippet</button>
+              <button type="button" class="btn" data-action="close-modal">Close &times;</button>
+            </div>
+          </div>
+          <div class="sandbox-tabs">
+            <button type="button" class="sandbox-tab active" data-sandbox-tab="preview">Live Preview</button>
+            <button type="button" class="sandbox-tab" data-sandbox-tab="html">HTML</button>
+            <button type="button" class="sandbox-tab" data-sandbox-tab="css">CSS</button>
+            <button type="button" class="sandbox-tab" data-sandbox-tab="js">JS</button>
+            <button type="button" class="sandbox-tab" data-sandbox-tab="embed">Embed</button>
+          </div>
+          <div class="sandbox-body" id="sandbox-body"></div>
+        </div>
+      `;
+
+      document.body.appendChild(backdrop);
+      sandboxModalEl = backdrop;
+
+      const bodyEl = backdrop.querySelector('#sandbox-body');
+      const sourceCache = { html: null, css: null, js: null };
+      let currentTab = 'preview';
+
+      async function loadSource(kind, url) {
+        if (sourceCache[kind] !== null) return sourceCache[kind];
+        const res = await fetch(`${url}?v=${Date.now()}`, { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status} loading ${url}`);
+        const text = await res.text();
+        sourceCache[kind] = text;
+        return text;
+      }
+
+      async function renderSandboxTab(tab) {
+        currentTab = tab;
+        backdrop.querySelectorAll('.sandbox-tab').forEach((btn) => {
+          btn.classList.toggle('active', btn.dataset.sandboxTab === tab);
+        });
+
+        if (tab === 'preview') {
+          const iframe = document.createElement('iframe');
+          iframe.className = 'sandbox-iframe';
+          iframe.setAttribute('sandbox', 'allow-scripts');
+          iframe.setAttribute('title', `Live sandbox preview for ${tagName}`);
+          iframe.srcdoc = buildSandboxSrcDoc(item, sandboxCanvasTheme);
+          bodyEl.innerHTML = '';
+          bodyEl.appendChild(iframe);
+          return;
+        }
+
+        if (tab === 'embed') {
+          bodyEl.innerHTML = `
+            <div class="sandbox-code-wrap">
+              <div class="section-header">
+                <span class="section-title">Drop-In Embed Snippet</span>
+                <button type="button" class="btn" id="sandbox-copy-snippet">Copy Snippet</button>
+              </div>
+              <pre class="sandbox-code">${escapeHtml(embedSnippet)}</pre>
+              <div class="field">
+                <div class="field-label">Manifest Metadata</div>
+                <dl class="kv-list">
+                  <dt>slug</dt><dd>${escapeHtml(slug)}</dd>
+                  <dt>clusterId</dt><dd>${escapeHtml(item.clusterId)}</dd>
+                  <dt>extractorMode</dt><dd>${escapeHtml(item.extractorMode || 'static')}</dd>
+                  <dt>confidence</dt><dd>${escapeHtml(confidence)}</dd>
+                  <dt>cssRules</dt><dd>${escapeHtml(item.stats?.cssRules ?? '—')}</dd>
+                  <dt>customProperties</dt><dd>${escapeHtml(item.stats?.customProperties ?? '—')}</dd>
+                  <dt>jsStatements</dt><dd>${escapeHtml(item.stats?.jsStatements ?? '—')}</dd>
+                  <dt>createdAt</dt><dd>${escapeHtml(item.createdAt || '—')}</dd>
+                </dl>
+              </div>
+            </div>
+          `;
+          bodyEl.querySelector('#sandbox-copy-snippet').addEventListener('click', () => {
+            copyText(embedSnippet, 'Embed snippet copied');
+          });
+          return;
+        }
+
+        const urlMap = { html: paths.markup, css: paths.styles, js: paths.behavior };
+        const labelMap = { html: 'source/markup.html', css: 'source/styles.css', js: 'source/behavior.js' };
+        bodyEl.innerHTML = `<div class="sandbox-code-wrap"><div class="empty-hint">Loading ${escapeHtml(labelMap[tab])}...</div></div>`;
+        try {
+          const text = await loadSource(tab, urlMap[tab]);
+          if (currentTab !== tab || !sandboxModalEl) return;
+          bodyEl.innerHTML = `
+            <div class="sandbox-code-wrap">
+              <div class="section-header">
+                <span class="section-title">${escapeHtml(labelMap[tab])}</span>
+                <button type="button" class="btn" id="sandbox-copy-source">Copy ${tab.toUpperCase()}</button>
+              </div>
+              <pre class="sandbox-code">${escapeHtml(text)}</pre>
+            </div>
+          `;
+          bodyEl.querySelector('#sandbox-copy-source').addEventListener('click', () => {
+            copyText(text, `${tab.toUpperCase()} copied`);
+          });
+        } catch (err) {
+          bodyEl.innerHTML = `<div class="sandbox-error">Failed to load ${escapeHtml(labelMap[tab])}: ${escapeHtml(err.message)}</div>`;
+        }
+      }
+
+      backdrop.addEventListener('click', (evt) => {
+        if (evt.target === backdrop) unmountSandboxModal();
+      });
+      backdrop.querySelector('[data-action="close-modal"]').addEventListener('click', unmountSandboxModal);
+      backdrop.querySelector('[data-action="copy-embed"]').addEventListener('click', () => {
+        copyText(embedSnippet, 'Embed snippet copied');
+      });
+      backdrop.querySelectorAll('.sandbox-tab').forEach((btn) => {
+        btn.addEventListener('click', () => renderSandboxTab(btn.dataset.sandboxTab));
+      });
+      backdrop.querySelectorAll('[data-canvas-theme]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          sandboxCanvasTheme = btn.dataset.canvasTheme;
+          backdrop.querySelectorAll('[data-canvas-theme]').forEach((b) => {
+            b.classList.toggle('active', b.dataset.canvasTheme === sandboxCanvasTheme);
+          });
+          if (currentTab === 'preview') renderSandboxTab('preview');
+        });
+      });
+
+      renderSandboxTab('preview');
+    }
+
+    async function refreshVault() {
+      const btn = document.getElementById('btn-vault');
+      const dropdown = document.getElementById('vault-dropdown');
+      try {
+        const res = await fetch('/api/vault', { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        vaultItems = Array.isArray(data.items) ? data.items : [];
+      } catch {
+        vaultItems = [];
+      }
+
+      if (btn) btn.textContent = `Vault (${vaultItems.length})`;
+      if (!dropdown) return;
+
+      if (vaultItems.length === 0) {
+        dropdown.innerHTML = `<div class="vault-empty">No extracted widgets yet. Open a cluster tab and click <strong>Extract &amp; Sandbox</strong>.</div>`;
+        return;
+      }
+
+      dropdown.innerHTML = '';
+      for (const item of vaultItems) {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'vault-item';
+        const tagName = item.tagName || `stratum-${item.slug}`;
+        const dateText = item.createdAt ? new Date(item.createdAt).toLocaleString() : '';
+        row.innerHTML = `
+          <div class="vault-item-top">
+            <span>&lt;${escapeHtml(tagName)}&gt;</span>
+            <span class="badge ${escapeHtml(item.confidence || 'static')}">${escapeHtml(item.confidence || 'static')}</span>
+          </div>
+          <div class="vault-item-meta">C${escapeHtml(item.clusterId)} · ${item.nodeCount ?? 0} nodes · ${escapeHtml(dateText)}</div>
+        `;
+        row.addEventListener('click', () => {
+          dropdown.classList.remove('open');
+          openSandboxModal(item);
+        });
+        dropdown.appendChild(row);
+      }
+    }
+
+    async function triggerExtractActiveCluster() {
+      if (activeClusterId === null || isExtracting) return;
+      isExtracting = true;
+      const topBtn = document.getElementById('btn-extract-cluster');
+      const sideBtn = document.getElementById('btn-sidebar-extract');
+      const setBusy = (busy) => {
+        for (const btn of [topBtn, sideBtn]) {
+          if (!btn) continue;
+          btn.disabled = busy;
+          btn.innerHTML = busy
+            ? '<span class="spinner"></span> Extracting…'
+            : 'Extract &amp; Sandbox';
+        }
+      };
+
+      setBusy(true);
+      try {
+        const res = await fetch('/api/extract', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ clusterId: activeClusterId })
+        });
+        const payload = await res.json();
+        if (!res.ok) {
+          throw new Error(payload.error || `HTTP ${res.status}`);
+        }
+        await refreshVault();
+        openSandboxModal({ ...payload.manifest, paths: payload.paths });
+        showToast(`Extracted <${payload.manifest.tagName}>`);
+      } catch (err) {
+        showToast(`Extract failed: ${err.message}`);
+        console.error('Extraction failed:', err);
+      } finally {
+        isExtracting = false;
+        setBusy(false);
+      }
+    }
+
+    function renderEdgeLegend() {
       const edgeLegend = document.getElementById('edge-legend');
       edgeLegend.innerHTML = '';
       for (const [edgeType, color] of Object.entries(EDGE_COLORS)) {
         const chip = document.createElement('button');
         chip.type = 'button';
-        chip.className = 'legend-chip active';
+        chip.className = `legend-chip ${enabledEdgeTypes.has(edgeType) ? 'active' : 'dimmed'}`;
         chip.dataset.edgeType = edgeType;
         chip.innerHTML = `
           <span class="line-swatch" style="background:${color}"></span>
@@ -699,69 +1363,337 @@
       }
     }
 
+    function isEdgePassingFilter(edge) {
+      const edgeType = edge.data('type');
+      const weight = Number(edge.data('weight'));
+      if (!enabledEdgeTypes.has(edgeType)) return false;
+      const isKeyEdge = ALWAYS_VISIBLE_EDGE_TYPES.has(edgeType);
+      return weight > 0 && (isKeyEdge || weight >= minEdgeWeight);
+    }
+
     function applyFilters() {
       if (!cy) return;
+      syncActiveTabButton();
 
-      document.querySelectorAll('#cluster-legend .legend-chip').forEach((chip) => {
-        const cid = Number(chip.dataset.clusterId);
-        chip.classList.toggle('active', activeClusterId === cid);
-        chip.classList.toggle('dimmed', activeClusterId !== null && activeClusterId !== cid);
-      });
+      const focusId = hoveredNodeId || selectedElementId;
+      const focusEle = focusId ? cy.getElementById(focusId) : null;
+      const focusNode = focusEle && focusEle.length === 1 && focusEle.isNode() ? focusEle : null;
+      const connectedEdgeIds = new Set();
+      const connectedNodeIds = new Set();
+
+      if (focusNode) {
+        connectedNodeIds.add(focusNode.id());
+        focusNode.connectedEdges().forEach((e) => {
+          if (activeClusterId !== null && (e.data('sourceCommunity') !== activeClusterId || e.data('targetCommunity') !== activeClusterId)) {
+            return;
+          }
+          if (!isEdgePassingFilter(e)) return;
+          connectedEdgeIds.add(e.id());
+          connectedNodeIds.add(e.source().id());
+          connectedNodeIds.add(e.target().id());
+        });
+      }
 
       let shownEdges = 0;
-      const totalEdges = cy.edges().length;
+      let eligibleTotal = 0;
 
       cy.batch(() => {
-        cy.edges().forEach((edge) => {
-          const edgeType = edge.data('type');
-          const weight = Number(edge.data('weight'));
-          const typeOk = enabledEdgeTypes.has(edgeType);
-          const isKeyEdge = ALWAYS_VISIBLE_EDGE_TYPES.has(edgeType);
-          const weightOk = weight > 0 && (isKeyEdge || weight >= minEdgeWeight);
+        cy.nodes().forEach((node) => {
+          const inTab = activeClusterId === null || node.data('community') === activeClusterId;
+          if (!inTab) {
+            node.style('display', 'none');
+            return;
+          }
+          node.style('display', 'element');
+          if (focusNode) {
+            node.style('opacity', connectedNodeIds.has(node.id()) ? 1 : 0.22);
+          } else {
+            node.style('opacity', 1);
+          }
+        });
 
-          if (!typeOk || !weightOk) {
+        cy.edges().forEach((edge) => {
+          const inTab =
+            activeClusterId === null ||
+            (edge.data('sourceCommunity') === activeClusterId &&
+              edge.data('targetCommunity') === activeClusterId);
+          if (!inTab) {
+            edge.style('display', 'none');
+            return;
+          }
+
+          eligibleTotal += 1;
+          if (!isEdgePassingFilter(edge)) {
             edge.style('display', 'none');
             return;
           }
 
           shownEdges += 1;
           edge.style('display', 'element');
-          if (activeClusterId === null) {
-            if (isKeyEdge) {
-              edge.style('opacity', 0.92);
+
+          const isKeyEdge = ALWAYS_VISIBLE_EDGE_TYPES.has(edge.data('type'));
+          const isCross = Boolean(edge.data('crossCluster'));
+
+          if (focusNode) {
+            if (connectedEdgeIds.has(edge.id())) {
+              edge.style('opacity', 0.95);
             } else {
-              edge.style('opacity', edge.data('crossCluster') ? 0.25 : 0.6);
+              edge.style('opacity', 0.05);
+            }
+          } else if (activeClusterId === null) {
+            if (isCross) {
+              edge.style('opacity', isKeyEdge ? 0.55 : 0.12);
+            } else {
+              edge.style('opacity', isKeyEdge ? 0.92 : 0.52);
             }
           } else {
-            const inCluster =
-              edge.data('sourceCommunity') === activeClusterId ||
-              edge.data('targetCommunity') === activeClusterId;
-            edge.style('opacity', inCluster ? 0.92 : 0.05);
-          }
-        });
-
-        cy.nodes().forEach((node) => {
-          if (activeClusterId === null) {
-            node.style('opacity', 1);
-          } else {
-            node.style('opacity', node.data('community') === activeClusterId ? 1 : 0.16);
+            edge.style('opacity', isKeyEdge ? 0.95 : 0.68);
           }
         });
       });
 
       const counter = document.getElementById('visible-edge-count');
-      if (counter) counter.textContent = `${shownEdges} / ${totalEdges}`;
+      if (counter) counter.textContent = `${shownEdges} / ${eligibleTotal}`;
+    }
+
+    function getClusterRoots(clusterId) {
+      const clusterNodes = cy.nodes().filter((n) => n.data('community') === clusterId);
+      const idSet = new Set(clusterNodes.map((n) => n.id()));
+      const roots = clusterNodes.filter((n) => {
+        const pid = n.data('domParentId');
+        return !pid || !idSet.has(pid);
+      });
+      return roots.length > 0 ? roots : clusterNodes.slice(0, 1);
+    }
+
+    function computeIslandPositions(clusters, useTreeInside) {
+      // Generous radius per cluster island proportional to sqrt(size)
+      const islands = clusters.map((cluster) => ({
+        cluster,
+        radius: Math.max(120, Math.sqrt(Math.max(cluster.size, 1)) * 42)
+      }));
+
+      // Arrange islands on a balanced grid with guaranteed non-overlapping padding
+      const count = islands.length;
+      const cols = Math.max(1, Math.ceil(Math.sqrt(count)));
+      const rows = Math.max(1, Math.ceil(count / cols));
+      const maxRadius = islands.reduce((m, it) => Math.max(m, it.radius), 140);
+      const cellSpan = maxRadius * 2 + 220;
+
+      const positions = new Map();
+
+      islands.forEach((island, idx) => {
+        const row = Math.floor(idx / cols);
+        const col = idx % cols;
+        const cx = (col - (cols - 1) / 2) * cellSpan;
+        const cyPos = (row - (rows - 1) / 2) * cellSpan;
+
+        const memberIds = island.cluster.nodeIds || [];
+        const memberSet = new Set(memberIds);
+
+        if (useTreeInside) {
+          // Local BFS depth layers top-to-bottom within this island
+          const childrenMap = new Map();
+          const roots = [];
+          for (const id of memberIds) {
+            const node = cy.getElementById(id);
+            const pid = node.data('domParentId');
+            if (!pid || !memberSet.has(pid)) {
+              roots.push(id);
+            } else {
+              if (!childrenMap.has(pid)) childrenMap.set(pid, []);
+              childrenMap.get(pid).push(id);
+            }
+          }
+
+          const depthLevels = [];
+          const visited = new Set();
+          const queue = roots.map((id) => ({ id, depth: 0 }));
+          while (queue.length > 0) {
+            const { id, depth } = queue.shift();
+            if (visited.has(id)) continue;
+            visited.add(id);
+            if (!depthLevels[depth]) depthLevels[depth] = [];
+            depthLevels[depth].push(id);
+            const kids = childrenMap.get(id) || [];
+            for (const kid of kids) {
+              if (!visited.has(kid)) queue.push({ id: kid, depth: depth + 1 });
+            }
+          }
+          for (const id of memberIds) {
+            if (!visited.has(id)) {
+              const last = Math.max(0, depthLevels.length - 1);
+              if (!depthLevels[last]) depthLevels[last] = [];
+              depthLevels[last].push(id);
+            }
+          }
+
+          const vGap = 76;
+          const totalHeight = Math.max(1, depthLevels.length - 1) * vGap;
+          depthLevels.forEach((levelIds, depth) => {
+            const maxWidth = island.radius * 1.9;
+            const hGap = levelIds.length > 1 ? Math.min(72, Math.max(46, maxWidth / levelIds.length)) : 0;
+            const y = cyPos - totalHeight / 2 + depth * vGap;
+            levelIds.forEach((id, i) => {
+              const x = cx + (i - (levelIds.length - 1) / 2) * hGap;
+              positions.set(id, { x, y });
+            });
+          });
+        } else {
+          // Local concentric golden-angle spiral so islands are crisp and never overlap
+          const stepRadius = Math.max(48, island.radius / Math.sqrt(Math.max(memberIds.length, 1)));
+          const ordered = [...memberIds].sort((a, b) => {
+            const na = cy.getElementById(a);
+            const nb = cy.getElementById(b);
+            return (nb.data('size') || 28) - (na.data('size') || 28);
+          });
+
+          ordered.forEach((id, i) => {
+            if (i === 0) {
+              positions.set(id, { x: cx, y: cyPos });
+              return;
+            }
+            const angle = i * 2.399963229728653; // golden angle
+            const r = Math.min(island.radius * 0.96, stepRadius * Math.sqrt(i));
+            positions.set(id, {
+              x: cx + Math.cos(angle) * r,
+              y: cyPos + Math.sin(angle) * r
+            });
+          });
+        }
+      });
+
+      return positions;
+    }
+
+    function runLayout() {
+      if (!cy || !graphData) return;
+
+      if (activeClusterId === null) {
+        // Overview (All): physically separate every cluster into its own non-overlapping island
+        const positions = computeIslandPositions(graphData.clusters || [], layoutMode === 'tree');
+        cy.batch(() => {
+          cy.nodes().forEach((node) => {
+            const pos = positions.get(node.id());
+            if (pos) node.position(pos);
+          });
+        });
+        cy.fit(cy.nodes(':visible'), 70);
+        return;
+      }
+
+      // Single-cluster tab layout
+      const visibleNodes = cy.nodes(':visible');
+      const visibleEdges = cy.edges(':visible');
+      const visibleEles = visibleNodes.union(visibleEdges);
+      const count = visibleNodes.length;
+
+      if (layoutMode === 'tree') {
+        const roots = getClusterRoots(activeClusterId);
+        const layout = visibleEles.layout({
+          name: 'breadthfirst',
+          directed: false,
+          roots,
+          spacingFactor: count > 60 ? 1.15 : 1.55,
+          avoidOverlap: true,
+          nodeDimensionsIncludeLabels: false,
+          animate: count <= 90,
+          animationDuration: 320,
+          padding: 60
+        });
+        layout.one('layoutstop', () => cy.fit(visibleNodes, 60));
+        layout.run();
+      } else {
+        const shouldAnimate = count <= 100 && !isLargeGraph;
+        const layout = visibleEles.layout({
+          name: 'cose',
+          randomize: true,
+          animate: shouldAnimate,
+          animationDuration: shouldAnimate ? 380 : 0,
+          nodeRepulsion: () => 9500,
+          idealEdgeLength: () => (count > 60 ? 105 : 120),
+          nodeOverlap: 26,
+          gravity: 0.35,
+          numIter: count > 120 ? 350 : 650,
+          padding: 60
+        });
+        layout.one('layoutstop', () => cy.fit(visibleNodes, 60));
+        layout.run();
+      }
+    }
+
+    function selectClusterTab(clusterId) {
+      activeClusterId = clusterId;
+      hoveredNodeId = null;
+      if (cy) {
+        cy.elements().removeClass('hovered');
+      }
+      applyFilters();
+      runLayout();
+      if (!selectedElementId) {
+        renderDefaultInspector();
+      }
+    }
+
+    function setLayoutMode(nextMode) {
+      layoutMode = nextMode;
+      document.getElementById('btn-layout-force').classList.toggle('active', nextMode === 'force');
+      document.getElementById('btn-layout-tree').classList.toggle('active', nextMode === 'tree');
+      runLayout();
+    }
+
+    function savePng() {
+      if (!cy) return;
+      const blob = cy.png({
+        output: 'blob',
+        bg: '#0f172a',
+        full: true,
+        scale: 2
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      if (activeClusterId === null) {
+        a.download = 'stratum-overview.png';
+      } else {
+        const cluster = graphData.clusters.find((c) => c.id === activeClusterId);
+        const slug = (cluster?.roots?.[0] || `c${activeClusterId}`).replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase();
+        a.download = `stratum-c${activeClusterId}-${slug}.png`;
+      }
+      a.href = url;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
     function renderDefaultInspector() {
       const inspector = document.getElementById('inspector');
       const m = graphData.meta;
+      const tabLabel =
+        activeClusterId === null
+          ? 'Overview (All Clusters)'
+          : `Cluster ${activeClusterId}`;
+      const activeCluster =
+        activeClusterId === null
+          ? null
+          : graphData.clusters.find((c) => c.id === activeClusterId);
+
       inspector.innerHTML = `
         <div class="section-header">
           <span class="section-title">Graph Summary</span>
         </div>
         <div class="field">
-          <div class="field-label">Source Fixture</div>
+          <div class="field-label">Active View</div>
+          <div class="mono-box">${escapeHtml(tabLabel)}${activeCluster ? ` — ${activeCluster.size} nodes, root: ${escapeHtml(activeCluster.roots?.[0] || 'n/a')}` : ''}</div>
+        </div>
+        ${activeCluster ? `
+        <div class="field">
+          <button class="btn btn-primary" id="btn-sidebar-extract" type="button" style="width:100%;justify-content:center">
+            ${isExtracting ? '<span class="spinner"></span> Extracting…' : 'Extract &amp; Sandbox'}
+          </button>
+        </div>` : ''}
+        <div class="field">
+          <div class="field-label">Source</div>
           <div class="mono-box">${escapeHtml(m.source || 'output/clusters.json')}</div>
         </div>
         <div class="field">
@@ -773,18 +1705,42 @@
           </table>
         </div>
         <p class="empty-hint">
-          Click any node or edge to inspect its <code>domPath</code>, <code>confidence</code>,
-          and plain-English <code>evidence</code>. Press <code>Esc</code> to clear selection.
+          Hover any node to reveal its label &amp; connected edges. Click any node or edge to inspect its <code>domPath</code>, <code>confidence</code>, and <code>evidence</code>.
         </p>
       `;
+
+      const sideExtractBtn = inspector.querySelector('#btn-sidebar-extract');
+      if (sideExtractBtn) {
+        sideExtractBtn.disabled = isExtracting;
+        sideExtractBtn.addEventListener('click', triggerExtractActiveCluster);
+      }
     }
 
     function focusElementById(id) {
       if (!cy) return;
       const ele = cy.getElementById(id);
       if (!ele || ele.length === 0) return;
+
+      // If jumping to a node hidden by the active cluster tab, switch tabs smoothly
+      if (ele.isNode() && activeClusterId !== null && ele.data('community') !== activeClusterId) {
+        activeClusterId = ele.data('community');
+        applyFilters();
+        runLayout();
+      } else if (ele.isEdge() && activeClusterId !== null) {
+        const sc = ele.data('sourceCommunity');
+        const tc = ele.data('targetCommunity');
+        if (sc !== activeClusterId || tc !== activeClusterId) {
+          activeClusterId = null;
+          applyFilters();
+          runLayout();
+        }
+      }
+
       cy.elements().unselect();
       ele.select();
+      selectedElementId = ele.id();
+      applyFilters();
+
       if (ele.isNode()) {
         cy.animate({ center: { eles: ele }, duration: 220 });
         inspectNode(ele);
@@ -812,7 +1768,7 @@
         </div>
         <div class="inspector-title">${escapeHtml(d.label)}</div>
         <div class="badge-row">
-          <span class="badge"><span class="swatch" style="display:inline-block;vertical-align:middle;margin-right:5px;background:${color}"></span>Cluster ${d.community}</span>
+          <button class="badge" type="button" style="cursor:pointer" data-jump-cluster="${d.community}"><span class="swatch" style="display:inline-block;vertical-align:middle;margin-right:5px;background:${color}"></span>Cluster ${d.community}</button>
           <span class="badge">${escapeHtml(d.id)}</span>
           <span class="badge">&lt;${escapeHtml(d.type)}&gt;</span>
           <span class="badge ${d.isVisible ? 'static' : 'hidden-node'}">${d.isVisible ? 'visible' : 'hidden'}</span>
@@ -858,6 +1814,9 @@
 
       inspector.querySelectorAll('[data-focus-id]').forEach((btn) => {
         btn.addEventListener('click', () => focusElementById(btn.dataset.focusId));
+      });
+      inspector.querySelectorAll('[data-jump-cluster]').forEach((btn) => {
+        btn.addEventListener('click', () => selectClusterTab(Number(btn.dataset.jumpCluster)));
       });
     }
 
@@ -922,60 +1881,6 @@
       });
     }
 
-    function seedClusterQuadrants() {
-      if (!cy || !graphData) return;
-      const clusters = graphData.clusters || [];
-      const quadrantCenters = [
-        { x: -380, y: -280 },
-        { x: 380, y: -280 },
-        { x: -380, y: 280 },
-        { x: 380, y: 280 }
-      ];
-
-      cy.batch(() => {
-        clusters.forEach((cluster, idx) => {
-          let center;
-          if (clusters.length <= 4 && quadrantCenters[idx]) {
-            center = quadrantCenters[idx];
-          } else {
-            const angle = (2 * Math.PI * idx) / Math.max(clusters.length, 1);
-            center = { x: Math.cos(angle) * 480, y: Math.sin(angle) * 360 };
-          }
-
-          const members = cluster.nodeIds || [];
-          const cols = Math.max(1, Math.ceil(Math.sqrt(members.length)));
-          const spacing = 78;
-
-          members.forEach((nodeId, mIdx) => {
-            const node = cy.getElementById(nodeId);
-            if (!node || node.length === 0) return;
-            const row = Math.floor(mIdx / cols);
-            const col = mIdx % cols;
-            const totalRows = Math.ceil(members.length / cols);
-            const x = center.x + (col - (cols - 1) / 2) * spacing;
-            const y = center.y + (row - (totalRows - 1) / 2) * spacing;
-            node.position({ x, y });
-          });
-        });
-      });
-    }
-
-    function runLayout() {
-      if (!cy) return;
-      seedClusterQuadrants();
-      cy.layout({
-        name: 'cose',
-        randomize: false,
-        animate: !isLargeGraph,
-        animationDuration: isLargeGraph ? 0 : 450,
-        nodeRepulsion: () => 8000,
-        idealEdgeLength: () => 90,
-        gravity: 0.4,
-        numIter: isLargeGraph ? 400 : 800,
-        padding: 60
-      }).run();
-    }
-
     function initGraph(data) {
       graphData = data;
       baseWeights = { ...(data.meta?.weights || {}) };
@@ -990,7 +1895,7 @@
 
       const elements = [
         ...data.nodes.map((node) => {
-          // IMPORTANT: rename `parent` to `domParentId` so Cytoscape does NOT treat nodes as compound boxes
+          // Rename `parent` -> `domParentId` so Cytoscape does NOT treat nodes as compound boxes
           const { parent: domParentId, ...safeNode } = node;
           const size = computeNodeSize(node);
           return {
@@ -1017,7 +1922,7 @@
       cy = cytoscape({
         container: document.getElementById('cy'),
         elements,
-        minZoom: 0.2,
+        minZoom: 0.08,
         maxZoom: 3.5,
         wheelSensitivity: 0.25,
         style: [
@@ -1029,11 +1934,12 @@
               'label': 'data(displayLabel)',
               'color': '#f1f5f9',
               'font-size': '10px',
+              'min-zoomed-font-size': 9,
               'font-family': 'ui-monospace, SFMono-Regular, Menlo, monospace',
               'text-valign': 'bottom',
               'text-margin-y': 5,
               'text-background-color': '#0f172a',
-              'text-background-opacity': 0.8,
+              'text-background-opacity': 0.85,
               'text-background-padding': '2px',
               'text-background-shape': 'roundrectangle',
               'width': 'data(size)',
@@ -1044,12 +1950,21 @@
             }
           },
           {
+            selector: 'node.hovered',
+            style: {
+              'min-zoomed-font-size': 0,
+              'border-color': '#ffffff',
+              'border-width': 3,
+              'z-index': 900
+            }
+          },
+          {
             selector: 'edge',
             style: {
               'curve-style': 'bezier',
               'line-color': 'data(edgeColor)',
               'width': 'mapData(weight, 0, 0.9, 1, 5)',
-              'opacity': 0.55,
+              'opacity': 0.52,
               'line-style': 'solid'
             }
           },
@@ -1083,6 +1998,7 @@
           {
             selector: 'node:selected',
             style: {
+              'min-zoomed-font-size': 0,
               'border-color': '#ffffff',
               'border-width': 3.5,
               'z-index': 999
@@ -1099,14 +2015,41 @@
         ]
       });
 
-      cy.on('tap', 'node', (evt) => inspectNode(evt.target));
-      cy.on('tap', 'edge', (evt) => inspectEdge(evt.target));
+      cy.on('mouseover', 'node', (evt) => {
+        hoveredNodeId = evt.target.id();
+        evt.target.addClass('hovered');
+        applyFilters();
+      });
+
+      cy.on('mouseout', 'node', (evt) => {
+        evt.target.removeClass('hovered');
+        hoveredNodeId = null;
+        applyFilters();
+      });
+
+      cy.on('tap', 'node', (evt) => {
+        selectedElementId = evt.target.id();
+        applyFilters();
+        inspectNode(evt.target);
+      });
+
+      cy.on('tap', 'edge', (evt) => {
+        selectedElementId = evt.target.id();
+        applyFilters();
+        inspectEdge(evt.target);
+      });
+
       cy.on('tap', (evt) => {
-        if (evt.target === cy) renderDefaultInspector();
+        if (evt.target === cy) {
+          selectedElementId = null;
+          applyFilters();
+          renderDefaultInspector();
+        }
       });
 
       renderStats();
-      renderLegends();
+      renderClusterTabs();
+      renderEdgeLegend();
       renderSliders();
       renderDefaultInspector();
       applyFilters();
@@ -1121,24 +2064,41 @@
       applyFilters();
     });
 
+    document.getElementById('btn-layout-force').addEventListener('click', () => setLayoutMode('force'));
+    document.getElementById('btn-layout-tree').addEventListener('click', () => setLayoutMode('tree'));
+    document.getElementById('btn-extract-cluster').addEventListener('click', triggerExtractActiveCluster);
+    document.getElementById('btn-vault').addEventListener('click', (evt) => {
+      evt.stopPropagation();
+      const dd = document.getElementById('vault-dropdown');
+      const willOpen = !dd.classList.contains('open');
+      dd.classList.toggle('open', willOpen);
+      if (willOpen) refreshVault();
+    });
+    document.addEventListener('click', (evt) => {
+      const dd = document.getElementById('vault-dropdown');
+      if (dd && !evt.target.closest('.vault-menu-wrap')) {
+        dd.classList.remove('open');
+      }
+    });
     document.getElementById('btn-relayout').addEventListener('click', runLayout);
-    document.getElementById('btn-fit').addEventListener('click', () => cy && cy.fit(undefined, 60));
+    document.getElementById('btn-fit').addEventListener('click', () => cy && cy.fit(cy.nodes(':visible'), 60));
+    document.getElementById('btn-save-png').addEventListener('click', savePng);
     document.getElementById('btn-clear').addEventListener('click', () => {
       activeClusterId = null;
+      hoveredNodeId = null;
+      selectedElementId = null;
       minEdgeWeight = defaultMinEdgeWeight;
       minWeightSlider.value = String(defaultMinEdgeWeight);
       minWeightVal.textContent = defaultMinEdgeWeight.toFixed(2);
       enabledEdgeTypes.clear();
       Object.keys(EDGE_COLORS).forEach((t) => enabledEdgeTypes.add(t));
-      document.querySelectorAll('#edge-legend .legend-chip').forEach((c) => {
-        c.classList.add('active');
-        c.classList.remove('dimmed');
-      });
-      applyFilters();
+      renderEdgeLegend();
       if (cy) {
-        cy.elements().unselect();
-        renderDefaultInspector();
+        cy.elements().unselect().removeClass('hovered');
       }
+      applyFilters();
+      runLayout();
+      renderDefaultInspector();
     });
     document.getElementById('btn-reset-weights').addEventListener('click', () => {
       currentWeights = { ...baseWeights };
@@ -1147,13 +2107,22 @@
     });
 
     document.addEventListener('keydown', (evt) => {
-      if (evt.key === 'Escape' && cy && graphData) {
-        cy.elements().unselect();
-        renderDefaultInspector();
+      if (evt.key === 'Escape') {
+        if (sandboxModalEl) {
+          unmountSandboxModal();
+          return;
+        }
+        if (cy && graphData) {
+          selectedElementId = null;
+          cy.elements().unselect();
+          applyFilters();
+          renderDefaultInspector();
+        }
       }
     });
 
     async function boot() {
+      refreshVault();
       try {
         const res = await fetch('../../output/clusters.json', { cache: 'no-store' });
         if (!res.ok) {
@@ -1166,7 +2135,7 @@
           `<strong>Could not load <code>../../output/clusters.json</code></strong><br>` +
           `${escapeHtml(err.message)}<br><br>` +
           `Serve the repository root over HTTP and open <code>/src/viewer/index.html</code>:<br>` +
-          `<code>node src/viewer/serve.js</code> or <code>npx serve .</code>`
+          `<code>npm start</code> (or <code>node src/server.js</code>)`
         );
       }
     }

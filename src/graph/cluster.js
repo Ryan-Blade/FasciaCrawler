@@ -138,7 +138,11 @@ async function run() {
         candidatePairs: stats.candidatePairs,
         savingsPct: stats.preFilterSavingsPct,
         maxDomHops: stats.maxDomHops,
-        visualRadius: stats.visualRadius
+        visualRadius: stats.visualRadius,
+        maxClassFrequencyRatio: stats.maxClassFrequencyRatio,
+        maxWeakEdgesPerNode: stats.maxWeakEdgesPerNode,
+        cappedWeakEdges: stats.cappedWeakEdges,
+        ignoredClasses: stats.ignoredClasses
       },
       weights: stats.weights,
       edgeCountsByType: stats.edgeCountsByType
@@ -153,8 +157,11 @@ async function run() {
 
   console.log(`Clustered ${output.meta.source} -> ${path.relative(process.cwd(), outputPath)}`);
   console.log(
-    `Pre-filter: ${stats.candidatePairs}/${stats.totalPossiblePairs} pairs (${stats.preFilterSavingsPct}% pruned) | Edges: ${stats.edgeCount}`
+    `Pre-filter: ${stats.candidatePairs}/${stats.totalPossiblePairs} pairs (${stats.preFilterSavingsPct}% pruned) | Capped weak edges: ${stats.cappedWeakEdges} | Ignored common classes (>20%): ${stats.ignoredClasses.length} | Edges: ${stats.edgeCount}`
   );
+  if (stats.ignoredClasses.length > 0) {
+    console.log(`Ignored CSS classes: ${stats.ignoredClasses.join(', ')}`);
+  }
   console.log(
     `Edge types: domParent=${stats.edgeCountsByType.domParent}, classShare=${stats.edgeCountsByType.classShare}, eventBinding=${stats.edgeCountsByType.eventBinding}, dataBinding=${stats.edgeCountsByType.dataBinding}, visualNear=${stats.edgeCountsByType.visualNear}`
   );

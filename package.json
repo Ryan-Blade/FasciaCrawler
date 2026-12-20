@@ -7,7 +7,9 @@
     "test": "echo \"Error: no test specified\" && exit 1",
     "scan": "node src/scanner/domScanner.js",
     "cluster": "node src/graph/cluster.js",
-    "pipeline": "npm run scan && npm run cluster"
+    "pipeline": "npm run scan && npm run cluster",
+    "start": "node src/server.js",
+    "extract": "node src/extractor/staticExtractor.js"
   },
   "keywords": [],
   "author": "",
@@ -16,8 +18,12 @@
   "dependencies": {
     "acorn": "^8.19.2",
     "acorn-walk": "^8.3.5",
+    "esbuild": "^0.28.2",
     "graphology": "^0.26.0",
     "graphology-communities-louvain": "^2.0.2",
     "playwright": "^1.66.1"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
   }
 }

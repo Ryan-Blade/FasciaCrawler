@@ -1,5 +1,5 @@
 import { createReadStream } from 'node:fs';
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { readdir, readFile, rm, stat } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,18 +29,39 @@ function slugify(value) {
     .replace(/^-+|-+$/g, '') || 'widget';
 }
 
+function deriveSitePrefix(sourceUrl) {
+  if (!sourceUrl) return '';
+  if (isHttpUrl(sourceUrl)) {
+    try {
+      const host = new URL(sourceUrl).hostname.replace(/^www\./i, '');
+      const parts = host.split('.').filter(Boolean);
+      const base = parts.length > 2 ? parts.slice(0, -1).join('-') : parts[0];
+      return slugify(base);
+    } catch {
+      return '';
+    }
+  }
+  const baseName = path.basename(sourceUrl, path.extname(sourceUrl));
+  return slugify(baseName);
+}
+
 async function resolveExtractionTarget({ clusterId, slug, source, rootSelector, clustersPath = 'output/clusters.json' }) {
   let resolvedSource = source ? String(source).trim() : null;
   let resolvedRootSelector = rootSelector ? String(rootSelector).trim() : null;
   let resolvedSlug = slug ? slugify(slug) : null;
   let cluster = null;
+  let hasClusterInteractivity = true; // default true for direct source+rootSelector calls
 
-  if (clusterId !== undefined && clusterId !== null && !Number.isNaN(Number(clusterId))) {
+  const validClusterId =
+    clusterId !== undefined && clusterId !== null && clusterId !== '' && Number.isFinite(Number(clusterId));
+
+  if (validClusterId) {
+    const numericId = Number(clusterId);
     const absClusters = path.resolve(ROOT, clustersPath);
     const clustersData = JSON.parse(await readFile(absClusters, 'utf8'));
-    cluster = (clustersData.clusters || []).find((c) => Number(c.id) === Number(clusterId));
+    cluster = (clustersData.clusters || []).find((c) => Number(c.id) === numericId);
     if (!cluster) {
-      throw new Error(`Cluster ${clusterId} not found in ${clustersPath}`);
+      throw new Error(`Cluster ${numericId} not found in ${clustersPath}`);
     }
 
     if (!resolvedSource) {
@@ -55,20 +76,43 @@ async function resolveExtractionTarget({ clusterId, slug, source, rootSelector, 
       }
     }
 
+    const memberIds = new Set(cluster.nodeIds || []);
+    const clusterNodes = (clustersData.nodes || []).filter((n) => memberIds.has(n.id));
+    const rootNodes = clusterNodes.filter((n) => !n.parent || !memberIds.has(n.parent));
+
     if (!resolvedRootSelector) {
-      const memberIds = new Set(cluster.nodeIds || []);
-      const clusterNodes = (clustersData.nodes || []).filter((n) => memberIds.has(n.id));
-      const rootNodes = clusterNodes.filter((n) => !n.parent || !memberIds.has(n.parent));
       const primary = rootNodes[0] || clusterNodes[0];
-      resolvedRootSelector = primary?.attributes?.id
-        ? `#${primary.attributes.id}`
-        : (primary?.domPath || cluster.roots?.[0] || null);
+      resolvedRootSelector = primary?.domPath || (primary?.attributes?.id ? `#${primary.attributes.id}` : cluster.roots?.[0] || null);
     }
 
     if (!resolvedSlug) {
-      const rootLabel = cluster.roots?.[0] || `cluster-${cluster.id}`;
-      resolvedSlug = slugify(`c${cluster.id}-${rootLabel}`);
+      const sitePrefix = deriveSitePrefix(resolvedSource);
+      const rawRoot = cluster.roots?.[0] || `cluster-${cluster.id}`;
+      const shortRoot = rawRoot.split('.')[0].replace(/^#/, '');
+      resolvedSlug = slugify([sitePrefix, `c${cluster.id}`, shortRoot].filter(Boolean).join('-'));
     }
+
+    // Check whether this cluster actually has JS bindings or interactive controls attached
+    const hasStaticJsBindings =
+      clusterNodes.some((n) => Array.isArray(n.eventListeners) && n.eventListeners.length > 0) ||
+      (clustersData.edges || []).some(
+        (e) =>
+          (e.type === 'eventBinding' || e.type === 'dataBinding') &&
+          (memberIds.has(e.source) || memberIds.has(e.target))
+      );
+
+    const hasInteractiveControl = clusterNodes.some((n) => {
+      const tag = (n.type || '').toLowerCase();
+      const role = (n.attributes?.role || '').toLowerCase();
+      const inputType = (n.attributes?.type || '').toLowerCase();
+      if (role === 'switch' || role === 'tab') return true;
+      if (tag === 'select') return true;
+      if (tag === 'input' && inputType !== 'hidden') return true;
+      if (tag === 'button' && inputType !== 'submit') return true;
+      return false;
+    });
+
+    hasClusterInteractivity = hasStaticJsBindings || hasInteractiveControl;
   } else if (!resolvedSlug && resolvedRootSelector) {
     resolvedSlug = slugify(resolvedRootSelector);
   }
@@ -77,7 +121,8 @@ async function resolveExtractionTarget({ clusterId, slug, source, rootSelector, 
     cluster,
     source: resolvedSource,
     rootSelector: resolvedRootSelector,
-    slug: resolvedSlug
+    slug: resolvedSlug,
+    hasClusterInteractivity
   };
 }
 
@@ -321,8 +366,12 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
+      // Explicitly allow clusterId === 0 while rejecting undefined, null, empty string, and NaN
       const hasClusterId =
-        body.clusterId !== undefined && body.clusterId !== null && !Number.isNaN(Number(body.clusterId));
+        body.clusterId !== undefined &&
+        body.clusterId !== null &&
+        body.clusterId !== '' &&
+        Number.isFinite(Number(body.clusterId));
       const hasDirectTarget = Boolean(body.source && body.rootSelector);
       if (!hasClusterId && !hasDirectTarget) {
         sendJson(res, 400, { error: 'Provide a valid numeric clusterId (or both source and rootSelector).' });
@@ -341,12 +390,22 @@ const server = http.createServer(async (req, res) => {
       let classification = null;
 
       if (requestedMode === 'auto') {
-        const scripts = await collectScriptsForClassify(target.source);
-        classification = classifyScripts(scripts);
-        modeUsed = classification.mode;
-        console.log(
-          `[classify] ${target.source} -> ${modeUsed}${classification.reasons.length ? ` (${classification.reasons.join('; ')})` : ''}`
-        );
+        if (hasClusterId && !target.hasClusterInteractivity) {
+          modeUsed = 'static';
+          classification = {
+            mode: 'static',
+            reasons: ['Cluster has no interactive JS controls or event/data bindings'],
+            skippedScriptScan: true
+          };
+          console.log(`[classify] cluster ${body.clusterId} -> static (pure HTML/CSS cluster)`);
+        } else {
+          const scripts = await collectScriptsForClassify(target.source);
+          classification = classifyScripts(scripts);
+          modeUsed = classification.mode;
+          console.log(
+            `[classify] ${target.source} -> ${modeUsed}${classification.reasons.length ? ` (${classification.reasons.join('; ')})` : ''}`
+          );
+        }
       }
 
       let result;
@@ -385,6 +444,44 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (pathname.startsWith('/api/vault/')) {
+      if (method !== 'DELETE') {
+        sendJson(res, 405, { error: 'Method not allowed' });
+        return;
+      }
+      const rawSlug = pathname.slice('/api/vault/'.length);
+      let slug;
+      try {
+        slug = decodeURIComponent(rawSlug).trim();
+      } catch {
+        sendJson(res, 400, { error: 'Invalid vault slug' });
+        return;
+      }
+      if (!slug || slug.includes('/') || slug.includes('\\') || !/^[a-z0-9][a-z0-9-]*$/i.test(slug)) {
+        sendJson(res, 400, { error: `Invalid vault slug "${slug}"` });
+        return;
+      }
+      const targetDir = path.resolve(VAULT_DIR, slug);
+      if (!targetDir.startsWith(VAULT_DIR + path.sep)) {
+        sendJson(res, 403, { error: 'Forbidden' });
+        return;
+      }
+      try {
+        await stat(targetDir);
+      } catch {
+        sendJson(res, 404, { error: `Vault item "${slug}" not found` });
+        return;
+      }
+      await rm(targetDir, { recursive: true, force: true });
+      sendJson(res, 200, { deleted: slug });
+      return;
+    }
+
+    if (pathname.startsWith('/api/')) {
+      sendJson(res, 404, { error: `API endpoint not found: ${method} ${pathname}` });
+      return;
+    }
+
     if (pathname.startsWith('/vault/')) {
       if (method !== 'GET' && method !== 'HEAD') {
         res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -419,8 +516,8 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`Stratum server listening at http://127.0.0.1:${PORT}`);
-  console.log(`  Viewer:  http://127.0.0.1:${PORT}/src/viewer/index.html`);
-  console.log(`  Vault:   http://127.0.0.1:${PORT}/api/vault`);
-  console.log(`  Extract: POST http://127.0.0.1:${PORT}/api/extract`);
+  console.log(`Stratum server listening at http://localhost:${PORT}`);
+  console.log(`  Viewer:  http://localhost:${PORT}/src/viewer/`);
+  console.log(`  Vault:   http://localhost:${PORT}/api/vault`);
+  console.log(`  Extract: POST http://localhost:${PORT}/api/extract`);
 });

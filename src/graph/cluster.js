@@ -124,6 +124,7 @@ async function run() {
   const output = {
     meta: {
       source: path.relative(process.cwd(), inputPath) || inputPath,
+      sourceUrl: topology.meta?.source || topology.meta?.fileUrl || null,
       clusteredAt: new Date().toISOString(),
       modularity,
       communityCount: details.count,

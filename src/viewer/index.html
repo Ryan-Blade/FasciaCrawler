@@ -191,8 +191,15 @@
       display: block;
     }
 
+    .vault-item-row {
+      display: flex;
+      align-items: stretch;
+      gap: 4px;
+    }
+
     .vault-item {
-      width: 100%;
+      flex: 1;
+      min-width: 0;
       text-align: left;
       background: transparent;
       border: 1px solid transparent;
@@ -203,6 +210,27 @@
       display: flex;
       flex-direction: column;
       gap: 3px;
+    }
+
+    .vault-item-del {
+      width: 28px;
+      flex-shrink: 0;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      color: var(--muted);
+      font-size: 0.95rem;
+      line-height: 1;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .vault-item-del:hover {
+      background-color: rgba(239, 68, 68, 0.18);
+      border-color: rgba(239, 68, 68, 0.45);
+      color: #fca5a5;
     }
 
     .vault-item:hover {
@@ -641,6 +669,13 @@
       background-color: rgba(59, 130, 246, 0.14);
     }
 
+    .badge.static-visual-only {
+      border-color: #60a5fa;
+      color: #bfdbfe;
+      background-color: rgba(96, 165, 250, 0.12);
+      border-style: dashed;
+    }
+
     .badge.behaviorally-verified {
       border-color: #22c55e;
       color: #86efac;
@@ -1004,14 +1039,36 @@
       }
     }
 
-    function showToast(message) {
+    const API_UNREACHABLE_MSG =
+      'API server not reachable on this port — run npm start and open http://localhost:3234/src/viewer/';
+
+    async function fetchJsonSafe(url, options = {}) {
+      const res = await fetch(url, options);
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      const raw = await res.text();
+      if (!contentType.includes('application/json')) {
+        throw new Error(API_UNREACHABLE_MSG);
+      }
+      let data;
+      try {
+        data = raw ? JSON.parse(raw) : {};
+      } catch {
+        throw new Error(API_UNREACHABLE_MSG);
+      }
+      if (!res.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      return data;
+    }
+
+    function showToast(message, durationMs = 2600) {
       const existing = document.querySelector('.toast');
       if (existing) existing.remove();
       const el = document.createElement('div');
       el.className = 'toast';
       el.textContent = message;
       document.body.appendChild(el);
-      setTimeout(() => el.remove(), 2200);
+      setTimeout(() => el.remove(), durationMs);
     }
 
     async function copyText(text, successMsg = 'Copied to clipboard') {
@@ -1029,15 +1086,55 @@
       }
     }
 
+    function slugifyClient(value) {
+      return String(value || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+    }
+
+    function buildDynamicSlug(clusterId) {
+      const meta = graphData?.meta || {};
+      const src = meta.sourceUrl || meta.source || '';
+      if (!src || src.toLowerCase().endsWith('.json')) {
+        // Let server.js resolve the real hostname from output/topology.json
+        return undefined;
+      }
+
+      let sitePrefix = '';
+      if (/^https?:\/\//i.test(src)) {
+        try {
+          const host = new URL(src).hostname.replace(/^www\./i, '');
+          const parts = host.split('.').filter(Boolean);
+          sitePrefix = slugifyClient(parts.length > 2 ? parts.slice(0, -1).join('-') : parts[0]);
+        } catch {
+          sitePrefix = '';
+        }
+      } else {
+        const fileName = src.split(/[\\/]/).pop() || '';
+        sitePrefix = slugifyClient(fileName.replace(/\.[^.]+$/, ''));
+      }
+
+      const cluster = (graphData?.clusters || []).find((c) => Number(c.id) === Number(clusterId));
+      const rawRoot = cluster?.roots?.[0] || `cluster-${clusterId}`;
+      const shortRoot = rawRoot.split('.')[0].replace(/^#/, '');
+      return slugifyClient([sitePrefix, `c${clusterId}`, shortRoot].filter(Boolean).join('-'));
+    }
+
+    function getBundlePath(item) {
+      const relBundle = item.files?.bundle || 'dist/widget.bundle.js';
+      return `/vault/${item.slug}/${relBundle.replace(/^\/+/, '')}`;
+    }
+
     function buildEmbedSnippet(item) {
       const tagName = item.tagName || `stratum-${item.slug}`;
-      const bundleUrl = `${window.location.origin}/vault/${item.slug}/dist/widget.bundle.js`;
+      const bundleUrl = `${window.location.origin}${getBundlePath(item)}`;
       return `<script src="${bundleUrl}"><\/script>\n<${tagName}></${tagName}>`;
     }
 
     function buildSandboxSrcDoc(item, theme) {
       const tagName = item.tagName || `stratum-${item.slug}`;
-      const bundleUrl = `${window.location.origin}/vault/${item.slug}/dist/widget.bundle.js?v=${Date.now()}`;
+      const bundleUrl = `${window.location.origin}${getBundlePath(item)}?t=${Date.now()}`;
       const bg = theme === 'dark' ? '#0f172a' : '#f8fafc';
       const fg = theme === 'dark' ? '#e2e8f0' : '#0f172a';
       return `<!DOCTYPE html>
@@ -1063,24 +1160,33 @@
 </html>`;
     }
 
+    let activeSandboxSlug = null;
+
     function unmountSandboxModal() {
       if (sandboxModalEl) {
+        const iframe = sandboxModalEl.querySelector('iframe');
+        if (iframe) {
+          iframe.srcdoc = '';
+          iframe.remove();
+        }
         sandboxModalEl.remove();
         sandboxModalEl = null;
       }
+      activeSandboxSlug = null;
     }
 
     async function openSandboxModal(item) {
       unmountSandboxModal();
       const slug = item.slug;
+      activeSandboxSlug = slug;
       const tagName = item.tagName || `stratum-${slug}`;
       const confidence = item.confidence || 'static';
       const paths = item.paths || {
-        markup: `/vault/${slug}/source/markup.html`,
-        styles: `/vault/${slug}/source/styles.css`,
-        behavior: `/vault/${slug}/source/behavior.js`,
-        bundle: `/vault/${slug}/dist/widget.bundle.js`,
-        ...(item.files?.trace ? { trace: `/vault/${slug}/trace.json` } : {})
+        markup: `/vault/${slug}/${(item.files?.markup || 'source/markup.html').replace(/^\/+/, '')}`,
+        styles: `/vault/${slug}/${(item.files?.styles || 'source/styles.css').replace(/^\/+/, '')}`,
+        behavior: `/vault/${slug}/${(item.files?.behavior || 'source/behavior.js').replace(/^\/+/, '')}`,
+        bundle: getBundlePath(item),
+        ...(item.files?.trace ? { trace: `/vault/${slug}/${item.files.trace.replace(/^\/+/, '')}` } : {})
       };
       const embedSnippet = buildEmbedSnippet(item);
       const verification = item.verification || null;
@@ -1281,6 +1387,14 @@
         reextractBtn.addEventListener('click', async () => {
           reextractBtn.disabled = true;
           reextractBtn.innerHTML = '<span class="spinner"></span> Extracting…';
+          // Clear previous iframe & code tab contents while re-extracting
+          sourceCache.html = null;
+          sourceCache.css = null;
+          sourceCache.js = null;
+          sourceCache.trace = null;
+          const oldIframe = bodyEl.querySelector('iframe');
+          if (oldIframe) oldIframe.srcdoc = '';
+          bodyEl.innerHTML = `<div class="sandbox-code-wrap"><div class="empty-hint"><span class="spinner" style="border-top-color:var(--accent);vertical-align:middle;margin-right:8px"></span>Re-extracting &lt;${escapeHtml(tagName)}&gt; in <strong>${escapeHtml(extractMode)}</strong> mode…</div></div>`;
           try {
             const payloadBody = {
               mode: extractMode,
@@ -1292,18 +1406,16 @@
             if (item.sourceUrl) payloadBody.source = item.sourceUrl;
             if (item.rootSelector) payloadBody.rootSelector = item.rootSelector;
 
-            const res = await fetch('/api/extract', {
+            const payload = await fetchJsonSafe('/api/extract', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(payloadBody)
             });
-            const payload = await res.json();
-            if (!res.ok) throw new Error(payload.error || `HTTP ${res.status}`);
             await refreshVault();
             openSandboxModal({ ...payload.manifest, paths: payload.paths });
             showToast(`Re-extracted (${payload.modeUsed}): ${payload.manifest.confidence}`);
           } catch (err) {
-            showToast(`Re-extract failed: ${err.message}`);
+            showToast(`Re-extract failed: ${err.message}`, 4800);
             reextractBtn.disabled = false;
             reextractBtn.textContent = 'Re-extract';
           }
@@ -1316,17 +1428,22 @@
     async function refreshVault() {
       const btn = document.getElementById('btn-vault');
       const dropdown = document.getElementById('vault-dropdown');
+      let vaultError = null;
       try {
-        const res = await fetch('/api/vault', { cache: 'no-store' });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
+        const data = await fetchJsonSafe('/api/vault', { cache: 'no-store' });
         vaultItems = Array.isArray(data.items) ? data.items : [];
-      } catch {
+      } catch (err) {
         vaultItems = [];
+        vaultError = err.message;
       }
 
       if (btn) btn.textContent = `Vault (${vaultItems.length})`;
       if (!dropdown) return;
+
+      if (vaultError) {
+        dropdown.innerHTML = `<div class="vault-empty">${escapeHtml(vaultError)}</div>`;
+        return;
+      }
 
       if (vaultItems.length === 0) {
         dropdown.innerHTML = `<div class="vault-empty">No extracted widgets yet. Open a cluster tab and click <strong>Extract &amp; Sandbox</strong>.</div>`;
@@ -1335,6 +1452,9 @@
 
       dropdown.innerHTML = '';
       for (const item of vaultItems) {
+        const wrapper = document.createElement('div');
+        wrapper.className = 'vault-item-row';
+
         const row = document.createElement('button');
         row.type = 'button';
         row.className = 'vault-item';
@@ -1357,12 +1477,39 @@
           dropdown.classList.remove('open');
           openSandboxModal(item);
         });
-        dropdown.appendChild(row);
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'vault-item-del';
+        delBtn.title = `Delete ${item.slug}`;
+        delBtn.setAttribute('aria-label', `Delete ${item.slug}`);
+        delBtn.innerHTML = '&times;';
+        delBtn.addEventListener('click', async (evt) => {
+          evt.stopPropagation();
+          delBtn.disabled = true;
+          try {
+            await fetchJsonSafe(`/api/vault/${encodeURIComponent(item.slug)}`, { method: 'DELETE' });
+            if (activeSandboxSlug === item.slug) {
+              unmountSandboxModal();
+            }
+            await refreshVault();
+            showToast(`Deleted <${tagName}>`);
+          } catch (err) {
+            delBtn.disabled = false;
+            showToast(`Delete failed: ${err.message}`, 4000);
+          }
+        });
+
+        wrapper.appendChild(row);
+        wrapper.appendChild(delBtn);
+        dropdown.appendChild(wrapper);
       }
     }
 
     async function triggerExtractActiveCluster() {
       if (activeClusterId === null || isExtracting) return;
+      // Clear any previous sandbox modal/iframe/tabs before extraction starts
+      unmountSandboxModal();
       isExtracting = true;
       const topBtn = document.getElementById('btn-extract-cluster');
       const sideBtn = document.getElementById('btn-sidebar-extract');
@@ -1378,20 +1525,22 @@
 
       setBusy(true);
       try {
-        const res = await fetch('/api/extract', {
+        const dynamicSlug = buildDynamicSlug(activeClusterId);
+        const bodyPayload = {
+          clusterId: activeClusterId,
+          mode: extractMode,
+          ...(dynamicSlug ? { slug: dynamicSlug } : {})
+        };
+        const payload = await fetchJsonSafe('/api/extract', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ clusterId: activeClusterId, mode: extractMode })
+          body: JSON.stringify(bodyPayload)
         });
-        const payload = await res.json();
-        if (!res.ok) {
-          throw new Error(payload.error || `HTTP ${res.status}`);
-        }
         await refreshVault();
         openSandboxModal({ ...payload.manifest, paths: payload.paths });
         showToast(`Extracted <${payload.manifest.tagName}> (${payload.modeUsed})`);
       } catch (err) {
-        showToast(`Extract failed: ${err.message}`);
+        showToast(`Extract failed: ${err.message}`, 4800);
         console.error('Extraction failed:', err);
       } finally {
         isExtracting = false;

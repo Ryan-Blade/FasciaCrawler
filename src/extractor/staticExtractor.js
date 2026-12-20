@@ -11,11 +11,118 @@ const DEFAULT_CLUSTERS_PATH = 'output/clusters.json';
 const DEFAULT_VAULT_DIR = 'vault';
 const MAX_EXTERNAL_SCRIPT_BYTES = 250 * 1024;
 const REMOTE_GOTO_TIMEOUT_MS = 30000;
-const REMOTE_SETTLE_WAIT_MS = 1500;
+const REMOTE_SETTLE_WAIT_MS = 1200;
 const SKIP_SCRIPT_URL_RE = /(google-analytics|googletagmanager|gtag|analytics|doubleclick|facebook\.net|connect\.facebook|hotjar|segment\.io|clarity\.ms|sentry|mixpanel|amplitude|intercom|adsbygoogle|telemetry|beacon)/i;
 const VAR_REF_RE = /var\(\s*(--[A-Za-z0-9_-]+)/g;
 const CUSTOM_PROP_DECL_RE = /(--[A-Za-z0-9_-]+)\s*:\s*([^;]+)/g;
 const PSEUDO_STATE_RE = /:(hover|focus-visible|focus-within|focus|active)\b/gi;
+const STATE_CLASS_RE = /\.(is-open|is-active|is-visible|is-hidden|open|active|show|visible|expanded|selected)\b/gi;
+const CSS_URL_RE = /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi;
+
+/**
+ * Rewrites relative url(...) paths inside CSS text against baseUrl,
+ * leaving absolute http(s), data:, blob:, about:, and fragment URLs untouched.
+ */
+function absolutizeCssUrls(cssText, baseUrl) {
+  if (!cssText || !baseUrl || !isHttpUrl(baseUrl)) return cssText;
+  return cssText.replace(CSS_URL_RE, (full, quote, rawUrl) => {
+    const trimmed = rawUrl.trim();
+    if (
+      !trimmed ||
+      trimmed.startsWith('data:') ||
+      trimmed.startsWith('blob:') ||
+      trimmed.startsWith('about:') ||
+      trimmed.startsWith('#') ||
+      /^https?:\/\//i.test(trimmed)
+    ) {
+      return full;
+    }
+    try {
+      const abs = new URL(trimmed, baseUrl).href;
+      return `url(${quote || '"'}${abs}${quote || '"'})`;
+    } catch {
+      return full;
+    }
+  });
+}
+
+/**
+ * Lightweight brace-balanced CSS rule parser over raw text returned by CDP
+ * CSS.getStyleSheetText (avoids CORS SecurityError from document.styleSheets).
+ */
+function parseCssRulesFromText(rawCss) {
+  if (!rawCss) return [];
+  // Strip block comments cleanly without breaking indices
+  const css = rawCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = [];
+
+  function walkBlock(startIdx, endIdx, mediaText) {
+    let i = startIdx;
+    while (i < endIdx) {
+      // Skip whitespace
+      while (i < endIdx && /\s/.test(css[i])) i += 1;
+      if (i >= endIdx) break;
+
+      const braceOpen = css.indexOf('{', i);
+      const semi = css.indexOf(';', i);
+
+      // Handle top-level statement at-rules like @import / @charset / @namespace
+      if (semi !== -1 && (braceOpen === -1 || semi < braceOpen) && semi < endIdx) {
+        i = semi + 1;
+        continue;
+      }
+      if (braceOpen === -1 || braceOpen >= endIdx) break;
+
+      const prelude = css.slice(i, braceOpen).trim();
+
+      // Find matching closing brace
+      let depth = 1;
+      let j = braceOpen + 1;
+      let inQuote = null;
+      while (j < endIdx && depth > 0) {
+        const ch = css[j];
+        if (inQuote) {
+          if (ch === '\\') {
+            j += 2;
+            continue;
+          }
+          if (ch === inQuote) inQuote = null;
+        } else if (ch === '"' || ch === "'") {
+          inQuote = ch;
+        } else if (ch === '{') {
+          depth += 1;
+        } else if (ch === '}') {
+          depth -= 1;
+        }
+        j += 1;
+      }
+      if (depth !== 0) break;
+      const bodyStart = braceOpen + 1;
+      const bodyEnd = j - 1;
+
+      if (prelude.startsWith('@')) {
+        if (/^@media\b/i.test(prelude)) {
+          const cond = prelude.replace(/^@media\b/i, '').trim();
+          const combined = mediaText ? `${mediaText} and ${cond}` : cond;
+          walkBlock(bodyStart, bodyEnd, combined);
+        } else if (/^@supports\b/i.test(prelude) || /^@layer\b/i.test(prelude)) {
+          walkBlock(bodyStart, bodyEnd, mediaText);
+        }
+        // @keyframes / @font-face bodies are skipped here (not selector-matched style rules)
+      } else if (prelude) {
+        const cssText = css.slice(bodyStart, bodyEnd).trim();
+        if (cssText) {
+          rules.push({ selector: prelude, cssText, mediaText });
+        }
+      }
+
+      i = j;
+    }
+  }
+
+  walkBlock(0, css.length, null);
+  return rules;
+}
 
 function isHttpUrl(value) {
   return typeof value === 'string' && /^https?:\/\//i.test(value.trim());
@@ -285,7 +392,20 @@ function inspectBehaviorAst(behaviorJs) {
  * (plus cluster nodes), pseudo-class/state-class rules, rules matching dynamically assigned
  * JS classes, and transitively referenced :root custom properties converted to :host.
  */
-export async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynamicClasses = []) {
+export async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynamicClasses = [], options = {}) {
+  const pageBaseUrl = options.baseUrl || (await page.evaluate(() => document.baseURI));
+  const styleSheetsMap = new Map(); // styleSheetId -> { styleSheetId, sourceURL }
+  if (Array.isArray(options.styleSheets)) {
+    for (const sh of options.styleSheets) {
+      if (sh?.styleSheetId && sh.origin !== 'user-agent') {
+        styleSheetsMap.set(sh.styleSheetId, {
+          styleSheetId: sh.styleSheetId,
+          sourceURL: sh.sourceURL || ''
+        });
+      }
+    }
+  }
+
   const { root: docRoot } = await cdp.send('DOM.getDocument', { depth: 0 });
 
   // Collect unique CDP nodeIds from cluster nodes AND full descendant subtrees of each root
@@ -297,8 +417,9 @@ export async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynam
 
   const queryNodeId = async (node) => {
     const queries = [];
-    if (node.attributes?.id) queries.push(`#${node.attributes.id}`);
+    // Prefer exact domPath (preserves :nth-of-type for repeated classes like li.col-xs-6 / div.page_inner)
     if (node.domPath) queries.push(node.domPath);
+    if (node.attributes?.id) queries.push(`#${node.attributes.id}`);
     for (const q of queries) {
       try {
         const res = await cdp.send('DOM.querySelector', {
@@ -408,8 +529,16 @@ export async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynam
   const recordMatchedRule = (ruleMatch, mediaFallback = null) => {
     const rule = ruleMatch?.rule;
     if (!rule || rule.origin === 'user-agent') return;
+    if (rule.styleSheetId && !styleSheetsMap.has(rule.styleSheetId)) {
+      styleSheetsMap.set(rule.styleSheetId, {
+        styleSheetId: rule.styleSheetId,
+        sourceURL: ''
+      });
+    }
     const selector = rule.selectorList?.text;
-    const cssText = rule.style?.cssText;
+    const rawCssText = rule.style?.cssText;
+    const sheetUrl = (rule.styleSheetId && styleSheetsMap.get(rule.styleSheetId)?.sourceURL) || pageBaseUrl;
+    const cssText = absolutizeCssUrls(rawCssText, sheetUrl);
     const mediaText =
       mediaFallback ||
       (Array.isArray(rule.media) && rule.media.length > 0
@@ -449,6 +578,12 @@ export async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynam
       for (const ruleMatch of inherited.matchedCSSRules || []) {
         const rule = ruleMatch?.rule;
         if (!rule || rule.origin === 'user-agent') continue;
+        if (rule.styleSheetId && !styleSheetsMap.has(rule.styleSheetId)) {
+          styleSheetsMap.set(rule.styleSheetId, {
+            styleSheetId: rule.styleSheetId,
+            sourceURL: ''
+          });
+        }
         const cssText = rule.style?.cssText || '';
         collectCustomProps(cssText);
 
@@ -506,114 +641,124 @@ export async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynam
     }
   }
 
-  // Scan accessible document.styleSheets for:
-  //  1. :root custom property definitions (fallback so dynamically referenced vars like --danger resolve)
-  //  2. Pseudo-class (:hover/:focus/:active) and dynamic state-class rules matching subtree elements
-  //  3. Any CSS rule matching classes assigned dynamically inside behavior.js
-  const sheetScan = await page.evaluate(
-    ({ rootPaths, rootIds, dynClasses }) => {
-      const targetEls = new Set();
-      const addSubtree = (el) => {
-        if (!el) return;
-        targetEls.add(el);
-        el.querySelectorAll('*').forEach((desc) => targetEls.add(desc));
-      };
+  // Fetch raw stylesheet text via CDP CSS.getStyleSheetText (avoids CORS document.styleSheets errors)
+  const dynClassPatterns = dynamicClasses.map((cls) => ({
+    cls,
+    re: new RegExp(`\\.${cls.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_-])`)
+  }));
 
-      for (const id of rootIds) addSubtree(document.getElementById(id));
-      for (const p of rootPaths) {
-        try {
-          addSubtree(document.querySelector(p));
-        } catch {
-          // ignore
-        }
+  const candidateStateRules = []; // { selector, cssText, mediaText, strippedParts }
+  const selectorsToCheck = new Set();
+
+  for (const sheet of styleSheetsMap.values()) {
+    let sheetText = '';
+    try {
+      const res = await cdp.send('CSS.getStyleSheetText', { styleSheetId: sheet.styleSheetId });
+      sheetText = res?.text || '';
+    } catch {
+      // Skip unreadable/detached stylesheets without throwing
+      continue;
+    }
+    if (!sheetText) continue;
+
+    const sheetBaseUrl = sheet.sourceURL || pageBaseUrl;
+    const parsedRules = parseCssRulesFromText(sheetText);
+
+    for (const rule of parsedRules) {
+      const sel = rule.selector || '';
+      if (!sel || !rule.cssText) continue;
+
+      const resolvedCssText = absolutizeCssUrls(rule.cssText, sheetBaseUrl);
+
+      if (/^\s*:root\s*$/.test(sel)) {
+        collectCustomProps(resolvedCssText);
+        continue;
       }
 
-      const foundRules = [];
-      const rootVars = [];
-      const pseudoRe = /:(hover|focus-visible|focus-within|focus|active)\b/gi;
-      const stateClassRe = /\.(is-open|is-active|is-visible|is-hidden|open|active|show|visible|expanded|selected)\b/gi;
-      const dynClassPatterns = dynClasses.map((cls) => ({
-        cls,
-        re: new RegExp(`\\.${cls.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_-])`)
-      }));
+      // Always include rules matching classes assigned dynamically inside behavior.js
+      if (dynClassPatterns.some((p) => p.re.test(sel))) {
+        recordRule(sel, resolvedCssText, rule.mediaText);
+        continue;
+      }
 
-      function scanRules(ruleList, mediaText) {
-        if (!ruleList) return;
-        for (const rule of ruleList) {
-          if (rule instanceof CSSMediaRule) {
-            scanRules(rule.cssRules, rule.conditionText || rule.media?.mediaText || null);
-          } else if (rule instanceof CSSStyleRule) {
-            const sel = rule.selectorText || '';
-            const cssText = rule.style?.cssText || '';
-            if (!sel || !cssText) continue;
+      // Queue pseudo-class / dynamic state-class rules to verify against live root subtrees
+      const hasPseudo = PSEUDO_STATE_RE.test(sel);
+      PSEUDO_STATE_RE.lastIndex = 0;
+      const hasStateClass = STATE_CLASS_RE.test(sel);
+      STATE_CLASS_RE.lastIndex = 0;
+      if (!hasPseudo && !hasStateClass) continue;
 
-            if (/^\s*:root\s*$/.test(sel)) {
-              rootVars.push(cssText);
-              continue;
-            }
+      const stripped = sel.replace(PSEUDO_STATE_RE, '').replace(STATE_CLASS_RE, '').trim();
+      PSEUDO_STATE_RE.lastIndex = 0;
+      STATE_CLASS_RE.lastIndex = 0;
+      if (!stripped) continue;
 
-            // Match any class assigned dynamically in behavior.js (including hover/compound variants)
-            const matchesDynamicClass = dynClassPatterns.some((p) => p.re.test(sel));
-            if (matchesDynamicClass) {
-              foundRules.push({ selector: sel, cssText, mediaText });
-              continue;
-            }
+      const strippedParts = stripped
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean);
+      if (strippedParts.length === 0) continue;
 
-            // Match pseudo-class or common state-class rules targeting elements inside root subtrees
-            const hasPseudo = pseudoRe.test(sel);
-            pseudoRe.lastIndex = 0;
-            const hasStateClass = stateClassRe.test(sel);
-            stateClassRe.lastIndex = 0;
-            if (!hasPseudo && !hasStateClass) continue;
+      for (const part of strippedParts) selectorsToCheck.add(part);
+      candidateStateRules.push({
+        selector: sel,
+        cssText: resolvedCssText,
+        mediaText: rule.mediaText,
+        strippedParts
+      });
+    }
+  }
 
-            const stripped = sel.replace(pseudoRe, '').replace(stateClassRe, '').trim();
-            if (!stripped) continue;
-
-            let matchesSubtree = false;
-            for (const part of stripped.split(',')) {
-              const candidate = part.trim();
-              if (!candidate) continue;
-              for (const el of targetEls) {
-                try {
-                  if (el.matches(candidate)) {
-                    matchesSubtree = true;
-                    break;
-                  }
-                } catch {
-                  // ignore unsupported selector
-                }
-              }
-              if (matchesSubtree) break;
-            }
-
-            if (matchesSubtree) {
-              foundRules.push({ selector: sel, cssText, mediaText });
+  // Batch-match stripped selectors against live root subtrees in page JS (never touches document.styleSheets)
+  if (candidateStateRules.length > 0 && selectorsToCheck.size > 0) {
+    const matchedSelectorSet = new Set(
+      await page.evaluate(
+        ({ rootPaths, rootIds, candidates }) => {
+          const targetEls = new Set();
+          const addSubtree = (el) => {
+            if (!el) return;
+            targetEls.add(el);
+            el.querySelectorAll('*').forEach((desc) => targetEls.add(desc));
+          };
+          for (const id of rootIds) addSubtree(document.getElementById(id));
+          for (const p of rootPaths) {
+            try {
+              addSubtree(document.querySelector(p));
+            } catch {
+              // ignore
             }
           }
-        }
-      }
 
-      for (const sheet of document.styleSheets) {
-        try {
-          scanRules(sheet.cssRules, null);
-        } catch {
-          // Cross-origin stylesheet; handled via CDP above where possible
+          const hits = [];
+          for (const cand of candidates) {
+            let matched = false;
+            for (const el of targetEls) {
+              try {
+                if (el.matches(cand)) {
+                  matched = true;
+                  break;
+                }
+              } catch {
+                // ignore unsupported selector
+              }
+            }
+            if (matched) hits.push(cand);
+          }
+          return hits;
+        },
+        {
+          rootPaths: rootPathsForSheetScan,
+          rootIds: rootIdsForSheetScan,
+          candidates: [...selectorsToCheck]
         }
+      )
+    );
+
+    for (const rule of candidateStateRules) {
+      if (rule.strippedParts.some((part) => matchedSelectorSet.has(part))) {
+        recordRule(rule.selector, rule.cssText, rule.mediaText);
       }
-      return { foundRules, rootVars };
-    },
-    {
-      rootPaths: rootPathsForSheetScan,
-      rootIds: rootIdsForSheetScan,
-      dynClasses: dynamicClasses
     }
-  );
-
-  for (const varsCss of sheetScan.rootVars) {
-    collectCustomProps(varsCss);
-  }
-  for (const extra of sheetScan.foundRules) {
-    recordRule(extra.selector, extra.cssText, extra.mediaText);
   }
 
   // Transitive closure of referenced CSS custom properties (--*)
@@ -666,7 +811,7 @@ export async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynam
  * and wrapping roots in minimal data-stratum-shim containers when behavior.js queries
  * cross-cluster ancestors via .closest('<selector>').
  */
-async function extractRootMarkup(page, rootNodes, isRemote, closestSelectors = []) {
+async function extractRootMarkup(page, rootNodes, isRemote, closestSelectors = [], explicitBaseUrl = null) {
   const descriptors = rootNodes.map((n) => ({
     id: n.attributes?.id || null,
     domPath: n.domPath,
@@ -674,16 +819,19 @@ async function extractRootMarkup(page, rootNodes, isRemote, closestSelectors = [
   }));
 
   const { htmlParts, shimCount } = await page.evaluate(
-    ({ roots, resolveRelative, closestSels }) => {
-      const baseHref = document.baseURI;
+    ({ roots, resolveRelative, closestSels, baseOverride }) => {
+      const baseHref = baseOverride || document.baseURI;
       const liveRoots = [];
 
       function absolutize(raw) {
         if (!raw) return raw;
         const trimmed = raw.trim();
         if (
+          !trimmed ||
           trimmed.startsWith('#') ||
           trimmed.startsWith('data:') ||
+          trimmed.startsWith('blob:') ||
+          trimmed.startsWith('about:') ||
           trimmed.startsWith('javascript:') ||
           trimmed.startsWith('mailto:') ||
           trimmed.startsWith('tel:')
@@ -697,14 +845,40 @@ async function extractRootMarkup(page, rootNodes, isRemote, closestSelectors = [
         }
       }
 
+      function absolutizeSrcset(rawSrcset) {
+        if (!rawSrcset) return rawSrcset;
+        return rawSrcset
+          .split(',')
+          .map((entry) => {
+            const parts = entry.trim().split(/\s+/);
+            if (parts.length === 0 || !parts[0]) return entry;
+            parts[0] = absolutize(parts[0]);
+            return parts.join(' ');
+          })
+          .join(', ');
+      }
+
+      function absolutizeInlineStyleUrls(rawStyle) {
+        if (!rawStyle || !/url\(/i.test(rawStyle)) return rawStyle;
+        return rawStyle.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (full, quote, url) => {
+          const abs = absolutize(url);
+          if (abs === url) return full;
+          return `url(${quote || '"'}${abs}${quote || '"'})`;
+        });
+      }
+
       for (const desc of roots) {
-        let el = desc.id ? document.getElementById(desc.id) : null;
-        if (!el && desc.domPath) {
+        let el = null;
+        // Prefer exact domPath (with :nth-of-type) so repeated classes match the exact cluster node
+        if (desc.domPath) {
           try {
             el = document.querySelector(desc.domPath);
           } catch {
             el = null;
           }
+        }
+        if (!el && desc.id) {
+          el = document.getElementById(desc.id);
         }
         if (el) liveRoots.push(el);
       }
@@ -750,12 +924,24 @@ async function extractRootMarkup(page, rootNodes, isRemote, closestSelectors = [
         clone.querySelectorAll('script, style, noscript').forEach((bad) => bad.remove());
 
         if (resolveRelative) {
-          for (const node of [clone, ...clone.querySelectorAll('[src], [href]')]) {
+          for (const node of [clone, ...clone.querySelectorAll('[src], [srcset], [href], [xlink\\:href], [style]')]) {
             if (node.hasAttribute('src')) {
               node.setAttribute('src', absolutize(node.getAttribute('src')));
             }
-            if (node.hasAttribute('href') && node.tagName.toLowerCase() === 'a') {
+            if (node.hasAttribute('srcset')) {
+              node.setAttribute('srcset', absolutizeSrcset(node.getAttribute('srcset')));
+            }
+            if (
+              node.hasAttribute('href') &&
+              ['a', 'area', 'use'].includes(node.tagName.toLowerCase())
+            ) {
               node.setAttribute('href', absolutize(node.getAttribute('href')));
+            }
+            if (node.hasAttribute('xlink:href')) {
+              node.setAttribute('xlink:href', absolutize(node.getAttribute('xlink:href')));
+            }
+            if (node.hasAttribute('style')) {
+              node.setAttribute('style', absolutizeInlineStyleUrls(node.getAttribute('style')));
             }
           }
         }
@@ -794,7 +980,7 @@ async function extractRootMarkup(page, rootNodes, isRemote, closestSelectors = [
       }
       return { htmlParts: results, shimCount: totalShims };
     },
-    { roots: descriptors, resolveRelative: isRemote, closestSels: closestSelectors }
+    { roots: descriptors, resolveRelative: isRemote, closestSels: closestSelectors, baseOverride: isRemote ? explicitBaseUrl : null }
   );
 
   return {
@@ -856,6 +1042,7 @@ function sliceBehaviorJs(scripts, clusterIds, clusterClasses, clusterNodes) {
     const body = ast.body || [];
     if (body.length === 0) continue;
 
+    try {
     // Classify every top-level statement
     const metaList = body.map((stmt, idx) => {
       const definedVars = new Set();
@@ -1078,13 +1265,17 @@ function sliceBehaviorJs(scripts, clusterIds, clusterClasses, clusterNodes) {
     slicedBlocks.push(
       `// Sliced from ${script.label}\n${rewrittenStmts.join('\n\n')}`
     );
+    } catch (err) {
+      console.warn(`Warning: skipped JS slicing for ${script.label} (${err.message})`);
+      continue;
+    }
   }
 
   let output;
   if (slicedBlocks.length === 0) {
     output = [
-      '// No cluster-scoped JS behavior detected in inline/same-origin scripts.',
-      'export function init(_shadowRoot) {}',
+      '// No sliceable vanilla JS handlers detected for this cluster (visual-only extraction).',
+      'export function init() {}',
       ''
     ].join('\n');
   } else {
@@ -1211,7 +1402,8 @@ export async function extractCluster({
 
   const browser = await chromium.launch({ headless: true });
   try {
-    const page = await browser.newPage({ viewport: VIEWPORT });
+    const context = await browser.newContext({ viewport: VIEWPORT, ignoreHTTPSErrors: true });
+    const page = await context.newPage();
 
     if (isRemote && targetOrigin) {
       page.on('response', (response) => {
@@ -1256,8 +1448,23 @@ export async function extractCluster({
     }
 
     const cdp = await page.context().newCDPSession(page);
+    const collectedStyleSheets = [];
+    const onStyleSheetAdded = (evt) => {
+      const h = evt?.header;
+      if (h?.styleSheetId && h.origin !== 'user-agent') {
+        collectedStyleSheets.push({
+          styleSheetId: h.styleSheetId,
+          sourceURL: h.sourceURL || '',
+          origin: h.origin || 'regular'
+        });
+      }
+    };
+    cdp.on('CSS.styleSheetAdded', onStyleSheetAdded);
     await cdp.send('DOM.enable');
     await cdp.send('CSS.enable');
+    if (typeof cdp.off === 'function') {
+      cdp.off('CSS.styleSheetAdded', onStyleSheetAdded);
+    }
 
     const inlineScripts = await page.evaluate(() =>
       Array.from(document.querySelectorAll('script'))
@@ -1283,8 +1490,11 @@ export async function extractCluster({
     const { dynamicClasses, closestSelectors } = inspectBehaviorAst(behaviorResult.js);
 
     const [cssResult, markupResult] = await Promise.all([
-      extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynamicClasses),
-      extractRootMarkup(page, rootNodes, isRemote, closestSelectors)
+      extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynamicClasses, {
+        baseUrl: isRemote ? targetSource : undefined,
+        styleSheets: collectedStyleSheets
+      }),
+      extractRootMarkup(page, rootNodes, isRemote, closestSelectors, isRemote ? targetSource : null)
     ]);
     const markup = markupResult.markup;
 
@@ -1305,6 +1515,7 @@ export async function extractCluster({
       styles: cssResult.css
     });
 
+    const confidence = behaviorResult.statementCount > 0 ? 'static' : 'static-visual-only';
     const manifest = {
       id: tagName,
       slug: finalSlug,
@@ -1312,7 +1523,7 @@ export async function extractCluster({
       sourceUrl: isRemote ? targetSource : path.relative(process.cwd(), targetSource) || targetSource,
       clusterId: numericClusterId,
       extractorMode: 'static',
-      confidence: 'static',
+      confidence,
       createdAt: new Date().toISOString(),
       nodeCount: clusterNodes.length,
       selectors: {
@@ -1342,7 +1553,7 @@ export async function extractCluster({
     console.log(`Extracted cluster ${numericClusterId} (${clusterNodes.length} nodes) -> ${path.relative(process.cwd(), vaultPath)}/`);
     console.log(`  sourceUrl: ${manifest.sourceUrl}`);
     console.log(`  custom element: <${tagName}></${tagName}>`);
-    console.log(`  CSS: ${cssResult.ruleCount} rules, ${cssResult.customPropertyCount} :host vars (${cssResult.resolvedNodeCount} subtree nodes) | Shims: ${markupResult.shimCount} | JS: ${behaviorResult.statementCount} sliced statements`);
+    console.log(`  confidence: ${confidence} | CSS: ${cssResult.ruleCount} rules, ${cssResult.customPropertyCount} :host vars (${cssResult.resolvedNodeCount} subtree nodes) | Shims: ${markupResult.shimCount} | JS: ${behaviorResult.statementCount} sliced statements`);
     console.log(`  bundle: ${path.relative(process.cwd(), bundlePath)}`);
 
     return {

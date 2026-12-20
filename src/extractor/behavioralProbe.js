@@ -93,7 +93,8 @@ export async function probeFeature({
 
   const browser = await chromium.launch({ headless: true });
   try {
-    const page = await browser.newPage({ viewport: VIEWPORT });
+    const context = await browser.newContext({ viewport: VIEWPORT, ignoreHTTPSErrors: true });
+    const page = await context.newPage();
 
     // Network safety guard: block mutating requests & record GET responses as safe mocks
     await page.route('**/*', (route) => {

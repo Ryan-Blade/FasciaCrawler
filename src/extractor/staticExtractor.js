@@ -285,7 +285,7 @@ function inspectBehaviorAst(behaviorJs) {
  * (plus cluster nodes), pseudo-class/state-class rules, rules matching dynamically assigned
  * JS classes, and transitively referenced :root custom properties converted to :host.
  */
-async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynamicClasses = []) {
+export async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynamicClasses = []) {
   const { root: docRoot } = await cdp.send('DOM.getDocument', { depth: 0 });
 
   // Collect unique CDP nodeIds from cluster nodes AND full descendant subtrees of each root

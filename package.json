@@ -9,7 +9,9 @@
     "cluster": "node src/graph/cluster.js",
     "pipeline": "npm run scan && npm run cluster",
     "start": "node src/server.js",
-    "extract": "node src/extractor/staticExtractor.js"
+    "extract": "node src/extractor/staticExtractor.js",
+    "probe": "node src/extractor/behavioralProbe.js",
+    "replicate": "node src/extractor/behavioralReplicator.js"
   },
   "keywords": [],
   "author": "",
@@ -18,6 +20,7 @@
   "dependencies": {
     "acorn": "^8.19.2",
     "acorn-walk": "^8.3.5",
+    "diff": "^9.0.0",
     "esbuild": "^0.28.2",
     "graphology": "^0.26.0",
     "graphology-communities-louvain": "^2.0.2",

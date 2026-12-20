@@ -3,13 +3,151 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
 import { extractCluster } from './extractor/staticExtractor.js';
+import { classifyScripts } from './extractor/classify.js';
+import { probeFeature } from './extractor/behavioralProbe.js';
+import { replicateFromTrace } from './extractor/behavioralReplicator.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '..');
 const VAULT_DIR = path.join(ROOT, 'vault');
 const PORT = Number(process.env.PORT || 3234);
+const VALID_EXTRACT_MODES = new Set(['auto', 'static', 'behavioral']);
+const MAX_EXTERNAL_SCRIPT_BYTES = 250 * 1024;
+const SKIP_SCRIPT_URL_RE = /(google-analytics|googletagmanager|gtag|analytics|doubleclick|facebook\.net|connect\.facebook|hotjar|segment\.io|clarity\.ms|sentry|mixpanel|amplitude|intercom|adsbygoogle|telemetry|beacon)/i;
+
+function isHttpUrl(value) {
+  return typeof value === 'string' && /^https?:\/\//i.test(value.trim());
+}
+
+function slugify(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'widget';
+}
+
+async function resolveExtractionTarget({ clusterId, slug, source, rootSelector, clustersPath = 'output/clusters.json' }) {
+  let resolvedSource = source ? String(source).trim() : null;
+  let resolvedRootSelector = rootSelector ? String(rootSelector).trim() : null;
+  let resolvedSlug = slug ? slugify(slug) : null;
+  let cluster = null;
+
+  if (clusterId !== undefined && clusterId !== null && !Number.isNaN(Number(clusterId))) {
+    const absClusters = path.resolve(ROOT, clustersPath);
+    const clustersData = JSON.parse(await readFile(absClusters, 'utf8'));
+    cluster = (clustersData.clusters || []).find((c) => Number(c.id) === Number(clusterId));
+    if (!cluster) {
+      throw new Error(`Cluster ${clusterId} not found in ${clustersPath}`);
+    }
+
+    if (!resolvedSource) {
+      const metaSrc = clustersData.meta?.source || '';
+      if (isHttpUrl(metaSrc)) {
+        resolvedSource = metaSrc;
+      } else if (metaSrc.toLowerCase().endsWith('.json')) {
+        const topo = JSON.parse(await readFile(path.resolve(ROOT, metaSrc), 'utf8'));
+        resolvedSource = topo.meta?.source || topo.meta?.fileUrl || null;
+      } else if (metaSrc) {
+        resolvedSource = metaSrc;
+      }
+    }
+
+    if (!resolvedRootSelector) {
+      const memberIds = new Set(cluster.nodeIds || []);
+      const clusterNodes = (clustersData.nodes || []).filter((n) => memberIds.has(n.id));
+      const rootNodes = clusterNodes.filter((n) => !n.parent || !memberIds.has(n.parent));
+      const primary = rootNodes[0] || clusterNodes[0];
+      resolvedRootSelector = primary?.attributes?.id
+        ? `#${primary.attributes.id}`
+        : (primary?.domPath || cluster.roots?.[0] || null);
+    }
+
+    if (!resolvedSlug) {
+      const rootLabel = cluster.roots?.[0] || `cluster-${cluster.id}`;
+      resolvedSlug = slugify(`c${cluster.id}-${rootLabel}`);
+    }
+  } else if (!resolvedSlug && resolvedRootSelector) {
+    resolvedSlug = slugify(resolvedRootSelector);
+  }
+
+  return {
+    cluster,
+    source: resolvedSource,
+    rootSelector: resolvedRootSelector,
+    slug: resolvedSlug
+  };
+}
+
+async function collectScriptsForClassify(targetSource) {
+  if (!targetSource) return [];
+  if (!isHttpUrl(targetSource)) {
+    const abs = path.resolve(ROOT, targetSource);
+    const html = await readFile(abs, 'utf8');
+    return [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)].map(
+      (m, idx) => ({ code: m[1] || '', label: `inline script #${idx + 1}` })
+    );
+  }
+
+  const origin = new URL(targetSource).origin;
+  const externalScripts = [];
+  const seen = new Set();
+  const pending = [];
+
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    page.on('response', (response) => {
+      const url = response.url();
+      if (seen.has(url) || SKIP_SCRIPT_URL_RE.test(url)) return;
+      try {
+        if (new URL(url).origin !== origin) return;
+      } catch {
+        return;
+      }
+      if (response.status() < 200 || response.status() >= 300) return;
+      const ct = (response.headers()['content-type'] || '').toLowerCase();
+      if (!ct.includes('javascript') && !ct.includes('ecmascript') && response.request()?.resourceType?.() !== 'script') {
+        return;
+      }
+      const cl = Number(response.headers()['content-length'] || 0);
+      if (cl > MAX_EXTERNAL_SCRIPT_BYTES) return;
+      seen.add(url);
+      pending.push(
+        (async () => {
+          try {
+            const text = await response.text();
+            if (Buffer.byteLength(text, 'utf8') <= MAX_EXTERNAL_SCRIPT_BYTES) {
+              externalScripts.push({ code: text, label: url });
+            }
+          } catch {
+            // ignore unreadable response
+          }
+        })()
+      );
+    });
+
+    await page.goto(targetSource, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    await page.waitForTimeout(1000);
+    if (pending.length > 0) await Promise.allSettled(pending);
+
+    const inlineScripts = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('script'))
+        .filter((s) => {
+          if (s.hasAttribute('src')) return false;
+          const t = (s.getAttribute('type') || '').trim().toLowerCase();
+          return t === '' || t === 'text/javascript' || t === 'application/javascript' || t === 'module';
+        })
+        .map((s, idx) => ({ code: s.textContent || '', label: `inline script #${idx + 1}` }))
+    );
+
+    return [...inlineScripts, ...externalScripts];
+  } finally {
+    await browser.close();
+  }
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -65,13 +203,14 @@ function readJsonBody(req, maxBytes = 1024 * 1024) {
   });
 }
 
-function buildVaultPaths(slug) {
+function buildVaultPaths(slug, hasTrace = false) {
   return {
     vaultDir: `vault/${slug}`,
     markup: `/vault/${slug}/source/markup.html`,
     styles: `/vault/${slug}/source/styles.css`,
     behavior: `/vault/${slug}/source/behavior.js`,
-    bundle: `/vault/${slug}/dist/widget.bundle.js`
+    bundle: `/vault/${slug}/dist/widget.bundle.js`,
+    ...(hasTrace ? { trace: `/vault/${slug}/trace.json` } : {})
   };
 }
 
@@ -91,9 +230,18 @@ async function listVaultItems() {
     try {
       const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
       const slug = manifest.slug || entry.name;
+      let hasTrace = Boolean(manifest.files?.trace);
+      if (!hasTrace) {
+        try {
+          await stat(path.join(VAULT_DIR, entry.name, 'trace.json'));
+          hasTrace = true;
+        } catch {
+          hasTrace = false;
+        }
+      }
       items.push({
         ...manifest,
-        paths: buildVaultPaths(slug)
+        paths: buildVaultPaths(slug, hasTrace)
       });
     } catch {
       // Skip incomplete or invalid vault directories
@@ -167,23 +315,72 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const body = await readJsonBody(req);
-      const clusterId = body.clusterId;
-      if (clusterId === undefined || clusterId === null || Number.isNaN(Number(clusterId))) {
-        sendJson(res, 400, { error: 'clusterId must be a valid number' });
+      const requestedMode = String(body.mode || 'auto').toLowerCase();
+      if (!VALID_EXTRACT_MODES.has(requestedMode)) {
+        sendJson(res, 400, { error: `Invalid mode "${requestedMode}". Use "auto", "static", or "behavioral".` });
         return;
       }
 
-      const result = await extractCluster({
-        clusterId: Number(clusterId),
+      const hasClusterId =
+        body.clusterId !== undefined && body.clusterId !== null && !Number.isNaN(Number(body.clusterId));
+      const hasDirectTarget = Boolean(body.source && body.rootSelector);
+      if (!hasClusterId && !hasDirectTarget) {
+        sendJson(res, 400, { error: 'Provide a valid numeric clusterId (or both source and rootSelector).' });
+        return;
+      }
+
+      const target = await resolveExtractionTarget({
+        clusterId: hasClusterId ? Number(body.clusterId) : undefined,
         slug: body.slug ? String(body.slug) : undefined,
         source: body.source ? String(body.source) : undefined,
+        rootSelector: body.rootSelector ? String(body.rootSelector) : undefined,
         clustersPath: body.clustersPath ? String(body.clustersPath) : undefined
       });
 
+      let modeUsed = requestedMode;
+      let classification = null;
+
+      if (requestedMode === 'auto') {
+        const scripts = await collectScriptsForClassify(target.source);
+        classification = classifyScripts(scripts);
+        modeUsed = classification.mode;
+        console.log(
+          `[classify] ${target.source} -> ${modeUsed}${classification.reasons.length ? ` (${classification.reasons.join('; ')})` : ''}`
+        );
+      }
+
+      let result;
+      if (modeUsed === 'behavioral') {
+        if (!target.source || !target.rootSelector) {
+          sendJson(res, 400, { error: 'Behavioral extraction requires a resolvable source and rootSelector.' });
+          return;
+        }
+        await probeFeature({
+          source: target.source,
+          rootSelector: target.rootSelector,
+          slug: target.slug
+        });
+        result = await replicateFromTrace(target.slug);
+      } else {
+        if (!hasClusterId) {
+          sendJson(res, 400, { error: 'Static extraction requires a numeric clusterId.' });
+          return;
+        }
+        result = await extractCluster({
+          clusterId: Number(body.clusterId),
+          slug: target.slug || undefined,
+          source: target.source || undefined,
+          clustersPath: body.clustersPath ? String(body.clustersPath) : undefined
+        });
+      }
+
       const slug = result.manifest.slug;
+      const hasTrace = modeUsed === 'behavioral' || Boolean(result.manifest.files?.trace);
       sendJson(res, 200, {
         manifest: result.manifest,
-        paths: buildVaultPaths(slug)
+        paths: buildVaultPaths(slug, hasTrace),
+        modeUsed,
+        classification
       });
       return;
     }

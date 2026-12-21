@@ -9,8 +9,11 @@ const VIEWPORT = { width: 1280, height: 900 };
 const DEFAULT_INPUT = 'fixtures/sample.html';
 const DEFAULT_OUTPUT = 'output/topology.json';
 const MAX_EXTERNAL_SCRIPT_BYTES = 250 * 1024;
-const REMOTE_GOTO_TIMEOUT_MS = 30000;
-const REMOTE_SETTLE_WAIT_MS = 1500;
+const REMOTE_GOTO_TIMEOUT_MS = 25000;
+const REMOTE_SETTLE_WAIT_MS = 800;
+const CHROMIUM_ARGS = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
+const BLOCKED_RESOURCE_TYPES = new Set(['media', 'websocket']);
+const VIDEO_URL_RE = /\.(mp4|webm|m3u8|mov|avi|ogg|mkv)(\?|$)/i;
 const SKIP_SCRIPT_URL_RE = /(google-analytics|googletagmanager|gtag|analytics|doubleclick|facebook\.net|connect\.facebook|hotjar|segment\.io|clarity\.ms|sentry|mixpanel|amplitude|intercom|adsbygoogle|telemetry|beacon)/i;
 
 // Starting weights from docs/STRATUM_SPEC.md
@@ -905,9 +908,27 @@ async function scanDom(inputArg, outputArg) {
   const pendingExternalReads = [];
   let skippedExternalScriptCount = 0;
 
-  const browser = await chromium.launch({ headless: true });
+  let browser = null;
   try {
-    const page = await browser.newPage({ viewport: VIEWPORT });
+    browser = await chromium.launch({ headless: true, args: CHROMIUM_ARGS });
+    const context = await browser.newContext({ viewport: VIEWPORT, ignoreHTTPSErrors: true });
+    const page = await context.newPage();
+
+    if (isRemoteUrl) {
+      await page.route('**/*', (route) => {
+        const req = route.request();
+        const rType = req.resourceType();
+        const reqUrl = req.url();
+        if (
+          BLOCKED_RESOURCE_TYPES.has(rType) ||
+          VIDEO_URL_RE.test(reqUrl) ||
+          SKIP_SCRIPT_URL_RE.test(reqUrl)
+        ) {
+          return route.abort('blockedbyclient');
+        }
+        return route.continue();
+      });
+    }
 
     if (isRemoteUrl && targetOrigin) {
       page.on('response', (response) => {
@@ -962,18 +983,17 @@ async function scanDom(inputArg, outputArg) {
       });
     }
 
-    if (isRemoteUrl) {
-      await page.goto(targetUrl, {
-        waitUntil: 'domcontentloaded',
-        timeout: REMOTE_GOTO_TIMEOUT_MS
-      });
-      await page.waitForTimeout(REMOTE_SETTLE_WAIT_MS);
-    } else {
-      await page.goto(targetUrl, { waitUntil: 'load', timeout: REMOTE_GOTO_TIMEOUT_MS });
-    }
+    await page.goto(targetUrl, {
+      waitUntil: 'domcontentloaded',
+      timeout: REMOTE_GOTO_TIMEOUT_MS
+    });
+    await page.waitForTimeout(REMOTE_SETTLE_WAIT_MS);
 
     if (pendingExternalReads.length > 0) {
-      await Promise.allSettled(pendingExternalReads);
+      await Promise.race([
+        Promise.allSettled(pendingExternalReads),
+        new Promise((resolve) => setTimeout(resolve, 3000))
+      ]);
     }
 
     const { nodes, scripts, totalElementsSeen, skippedWrappers, skippedHidden } = await page.evaluate(() => {
@@ -1019,17 +1039,28 @@ async function scanDom(inputArg, outputArg) {
         return false;
       }
 
+      function escapeIdSelector(id) {
+        if (/^\d/.test(id) || /[^A-Za-z0-9_-]/.test(id)) {
+          return `[id="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`;
+        }
+        return `#${CSS.escape(id)}`;
+      }
+
+      function escapeClassSelector(cls) {
+        return `.${CSS.escape(cls)}`;
+      }
+
       function computeDomPath(el) {
         const segments = [];
         let cursor = el;
         while (cursor && cursor.nodeType === Node.ELEMENT_NODE) {
           const tag = cursor.tagName.toLowerCase();
           if (cursor.id) {
-            segments.unshift(`${tag}#${cursor.id}`);
+            segments.unshift(`${tag}${escapeIdSelector(cursor.id)}`);
             if (tag === 'body') break;
           } else {
             const cls = (cursor.getAttribute('class') || '').trim().split(/\s+/).filter(Boolean)[0];
-            let seg = cls ? `${tag}.${cls}` : tag;
+            let seg = cls ? `${tag}${escapeClassSelector(cls)}` : tag;
             const parent = cursor.parentElement;
             if (parent) {
               const sameTagSiblings = Array.from(parent.children).filter(
@@ -1266,7 +1297,7 @@ async function scanDom(inputArg, outputArg) {
       console.log(`Shared state objects: ${stateObjects.join(', ')}`);
     }
   } finally {
-    await browser.close();
+    if (browser) await browser.close().catch(() => {});
   }
 }
 

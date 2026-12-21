@@ -2,13 +2,23 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright';
-import { extractCssViaCdp } from './staticExtractor.js';
+import {
+  extractCssViaCdp,
+  sanitizeCssSelector,
+  stripNumericIdsFromSelector
+} from './staticExtractor.js';
 
 const VIEWPORT = { width: 1280, height: 900 };
 const DEFAULT_VAULT_DIR = 'vault';
-const REMOTE_GOTO_TIMEOUT_MS = 30000;
-const REMOTE_SETTLE_WAIT_MS = 1200;
+const REMOTE_GOTO_TIMEOUT_MS = 25000;
+const REMOTE_SETTLE_WAIT_MS = 800;
 const ACTION_SETTLE_MS = 120;
+const ACTION_TIMEOUT_MS = 2000;
+const MAX_INTERACTIVE_CONTROLS = 12;
+const CHROMIUM_ARGS = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
+const BLOCKED_RESOURCE_TYPES = new Set(['media', 'websocket']);
+const VIDEO_URL_RE = /\.(mp4|webm|m3u8|mov|avi|ogg|mkv)(\?|$)/i;
+const SKIP_ANALYTICS_RE = /(google-analytics|googletagmanager|gtag|analytics|doubleclick|facebook\.net|connect\.facebook|hotjar|segment\.io|clarity\.ms|sentry|mixpanel|amplitude|intercom|adsbygoogle|telemetry|beacon)/i;
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'DELETE', 'PATCH']);
 const MAX_MOCK_BODY_BYTES = 32 * 1024;
 
@@ -91,23 +101,33 @@ export async function probeFeature({
   const mockedGets = [];
   const seenGetUrls = new Set();
 
-  const browser = await chromium.launch({ headless: true });
+  let browser = null;
   try {
+    browser = await chromium.launch({ headless: true, args: CHROMIUM_ARGS });
     const context = await browser.newContext({ viewport: VIEWPORT, ignoreHTTPSErrors: true });
     const page = await context.newPage();
+    page.setDefaultTimeout(4000);
 
-    // Network safety guard: block mutating requests & record GET responses as safe mocks
+    // Network safety guard: block mutating requests & heavy non-essential resources; log GETs as mocks
     await page.route('**/*', (route) => {
       const req = route.request();
       const method = req.method().toUpperCase();
       const reqUrl = req.url();
+      const rType = req.resourceType();
       if (MUTATING_METHODS.has(method)) {
         blockedMutations.push({
           method,
           url: reqUrl,
-          resourceType: req.resourceType(),
+          resourceType: rType,
           reason: 'Blocked mutating request during behavioral probe'
         });
+        return route.abort('blockedbyclient');
+      }
+      if (
+        BLOCKED_RESOURCE_TYPES.has(rType) ||
+        VIDEO_URL_RE.test(reqUrl) ||
+        SKIP_ANALYTICS_RE.test(reqUrl)
+      ) {
         return route.abort('blockedbyclient');
       }
       return route.continue();
@@ -163,12 +183,97 @@ export async function probeFeature({
         return cls ? `${tag}.${cls}` : tag;
       }
 
+      const knownPseudoRe = /^:(?:not|is|where|has|nth-child|nth-last-child|nth-of-type|nth-last-of-type|first-child|last-child|only-child|first-of-type|last-of-type|only-of-type|hover|focus|focus-visible|focus-within|active|visited|link|checked|disabled|enabled|empty|root|target|placeholder-shown|required|optional|valid|invalid|read-only|read-write|before|after)\b/i;
+
+      function sanitizeSel(sel) {
+        return String(sel || '')
+          .replace(/(\.[A-Za-z0-9_:\\/-]*)\[([^\]=]+)\]/g, (full, prefix, inner) => {
+            if (/^(disabled|checked|hidden|selected|open|required|readonly|multiple|href|src|type|role|id|name|value|aria-|data-)/i.test(inner)) return full;
+            return `${prefix}\\[${inner.replace(/([#:.\/()!%,])/g, '\\$1')}\\]`;
+          })
+          .replace(/(\[[^\]]*\]|"(?:\\.|[^"])*"|'(?:\\.|[^'])*')|([#.])((?:\\.|[^\s>+~.#[\],])+)/g, (full, qa, sigil, tok) => {
+          if (qa) return qa;
+          if (sigil === '#') {
+            const raw = tok.replace(/\\(.)/g, '$1');
+            if (/^\d/.test(raw) || /[^A-Za-z0-9_-]/.test(raw)) {
+              return `[id="${raw.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`;
+            }
+            return `#${CSS.escape(raw)}`;
+          }
+          let clsPart = tok;
+          let pseudo = '';
+          let idx = tok.indexOf(':');
+          while (idx !== -1) {
+            const cand = tok.slice(idx);
+            if (knownPseudoRe.test(cand)) {
+              clsPart = tok.slice(0, idx);
+              pseudo = cand;
+              break;
+            }
+            idx = tok.indexOf(':', idx + 1);
+          }
+          return `.${CSS.escape(clsPart.replace(/\\(.)/g, '$1'))}${pseudo}`;
+        });
+      }
+
+      function stripNumIds(sel) {
+        const s = String(sel || '')
+          .replace(/\[id=["']?\d[^"'\]]*["']?\]/gi, '')
+          .replace(/#\d[^\s>+~.:[\],]*/g, '')
+          .replace(/\s*>\s*>\s*/g, ' > ')
+          .replace(/^\s*>\s*|\s*>\s*$/g, '')
+          .replace(/\s{2,}/g, ' ')
+          .trim();
+        return s === String(sel || '').trim() ? '' : s;
+      }
+
+      function safeQuerySelector(root, selector) {
+        if (!root || !selector) return null;
+        let el = null;
+        try {
+          el = root.querySelector(selector);
+        } catch {
+          el = null;
+        }
+        if (el) return el;
+
+        const sanitized = sanitizeSel(selector);
+        if (sanitized && sanitized !== selector) {
+          try {
+            el = root.querySelector(sanitized);
+          } catch {
+            el = null;
+          }
+          if (el) return el;
+        }
+
+        const stripped = stripNumIds(sanitized || selector);
+        if (stripped) {
+          try {
+            el = root.querySelector(stripped);
+          } catch {
+            el = null;
+          }
+        }
+        return el;
+      }
+
+      function escapeIdSelector(id) {
+        if (/^\d/.test(id) || /[^A-Za-z0-9_-]/.test(id)) {
+          return `[id="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`;
+        }
+        return `#${CSS.escape(id)}`;
+      }
+
+      window.__stratumSafeQuerySelector = safeQuerySelector;
+      window.__stratumEscapeIdSelector = escapeIdSelector;
+
       window.__stratumInstallObserver = function (selector) {
         if (state.observer) {
           state.observer.disconnect();
           state.observer = null;
         }
-        const root = document.querySelector(selector);
+        const root = safeQuerySelector(document, selector);
         if (!root) return false;
         state.root = root;
         state.records = [];
@@ -231,13 +336,8 @@ export async function probeFeature({
       });
     });
 
-    if (isRemote) {
-      await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: REMOTE_GOTO_TIMEOUT_MS });
-      await page.waitForTimeout(REMOTE_SETTLE_WAIT_MS);
-    } else {
-      await page.goto(targetUrl, { waitUntil: 'load', timeout: REMOTE_GOTO_TIMEOUT_MS });
-      await page.waitForTimeout(150);
-    }
+    await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: REMOTE_GOTO_TIMEOUT_MS });
+    await page.waitForTimeout(REMOTE_SETTLE_WAIT_MS);
 
     const observerAttached = await page.evaluate((sel) => {
       window.__stratumPendingSelector = sel;
@@ -251,17 +351,17 @@ export async function probeFeature({
     // Helper: capture clean snapshot of root element
     const captureSnapshot = async () =>
       page.evaluate((sel) => {
-        const root = document.querySelector(sel);
+        const root = window.__stratumSafeQuerySelector(document, sel);
         if (!root) return { markup: '', textMap: {}, classMap: {}, attrMap: {} };
 
         function keyFor(el) {
-          if (el.id) return `#${el.id}`;
+          if (el.id) return window.__stratumEscapeIdSelector(el.id);
 
           const parts = [];
           let cursor = el;
           while (cursor && cursor !== root && cursor.nodeType === Node.ELEMENT_NODE) {
             if (cursor.id) {
-              parts.unshift(`#${cursor.id}`);
+              parts.unshift(window.__stratumEscapeIdSelector(cursor.id));
               break;
             }
             const tag = cursor.tagName.toLowerCase();
@@ -276,7 +376,7 @@ export async function probeFeature({
               break;
             }
             const cls = (cursor.getAttribute('class') || '').trim().split(/\s+/).filter(Boolean)[0];
-            let seg = cls ? `${tag}.${cls}` : tag;
+            let seg = cls ? `${tag}.${CSS.escape(cls)}` : tag;
             const parent = cursor.parentElement;
             if (parent) {
               const sameSibs = Array.from(parent.children).filter((s) => s.tagName === cursor.tagName);
@@ -334,7 +434,7 @@ export async function probeFeature({
 
     // Discover interactive controls inside rootSelector
     const interactiveControls = await page.evaluate((sel) => {
-      const root = document.querySelector(sel);
+      const root = window.__stratumSafeQuerySelector(document, sel);
       if (!root) return [];
 
       const nodes = Array.from(
@@ -352,7 +452,7 @@ export async function probeFeature({
 
         let selector;
         if (el.id) {
-          selector = `#${el.id}`;
+          selector = window.__stratumEscapeIdSelector(el.id);
         } else if (el.hasAttribute('data-plan')) {
           selector = `${tag}[data-plan="${el.getAttribute('data-plan')}"]`;
         } else if (el.hasAttribute('data-tab')) {
@@ -364,7 +464,7 @@ export async function probeFeature({
           while (cursor && cursor !== root && cursor.nodeType === Node.ELEMENT_NODE) {
             const cTag = cursor.tagName.toLowerCase();
             if (cursor.id) {
-              parts.unshift(`#${cursor.id}`);
+              parts.unshift(window.__stratumEscapeIdSelector(cursor.id));
               break;
             }
             const parent = cursor.parentElement;
@@ -414,9 +514,10 @@ export async function probeFeature({
       return controls;
     }, rootSelector);
 
-    // Build deterministic probing action plan
+    // Build deterministic probing action plan (capped at MAX_INTERACTIVE_CONTROLS)
+    const probedControls = interactiveControls.slice(0, MAX_INTERACTIVE_CONTROLS);
     const plan = [];
-    for (const ctrl of interactiveControls) {
+    for (const ctrl of probedControls) {
       if (ctrl.kind === 'switch') {
         plan.push({ control: ctrl, actionType: 'click', note: 'toggle on' });
         plan.push({ control: ctrl, actionType: 'click', note: 'toggle off' });
@@ -446,15 +547,22 @@ export async function probeFeature({
       await page.evaluate(() => window.__stratumDrainMutations());
       const beforeSnapshot = await captureSnapshot();
 
-      const locator = page.locator(ctrl.selector).first();
+      const safeCtrlSel = sanitizeCssSelector(ctrl.selector) || ctrl.selector;
+      let locator = page.locator(safeCtrlSel).first();
+      if ((await locator.count().catch(() => 0)) === 0) {
+        const strippedSel = stripNumericIdsFromSelector(safeCtrlSel);
+        if (strippedSel) {
+          locator = page.locator(strippedSel).first();
+        }
+      }
       let actionError = null;
       try {
         if (item.actionType === 'click') {
-          await locator.click({ timeout: 4000 });
+          await locator.click({ timeout: ACTION_TIMEOUT_MS, force: false });
         } else if (item.actionType === 'select') {
-          await locator.selectOption(item.value, { timeout: 4000 });
+          await locator.selectOption(item.value, { timeout: ACTION_TIMEOUT_MS });
         } else if (item.actionType === 'fill') {
-          await locator.fill(item.value, { timeout: 4000 });
+          await locator.fill(item.value, { timeout: ACTION_TIMEOUT_MS, force: false });
         }
       } catch (err) {
         actionError = err.message;
@@ -498,7 +606,7 @@ export async function probeFeature({
     await cdp.send('CSS.enable');
 
     const rootMeta = await page.evaluate((sel) => {
-      const el = document.querySelector(sel);
+      const el = window.__stratumSafeQuerySelector(document, sel);
       if (!el) return null;
       return {
         id: el.id || null,
@@ -568,7 +676,7 @@ export async function probeFeature({
 
     return { trace, tracePath, vaultPath };
   } finally {
-    await browser.close();
+    if (browser) await browser.close().catch(() => {});
   }
 }
 

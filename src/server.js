@@ -1,8 +1,10 @@
+import { execFile } from 'node:child_process';
 import { createReadStream } from 'node:fs';
-import { readdir, readFile, rm, stat } from 'node:fs/promises';
+import { readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 import { extractCluster } from './extractor/staticExtractor.js';
 import { classifyScripts } from './extractor/classify.js';
@@ -14,7 +16,49 @@ const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '..');
 const VAULT_DIR = path.join(ROOT, 'vault');
 const PORT = Number(process.env.PORT || 3234);
+const execFileAsync = promisify(execFile);
 const VALID_EXTRACT_MODES = new Set(['auto', 'static', 'behavioral']);
+const SCAN_TIMEOUT_MS = 90000;
+const CHROMIUM_ARGS = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
+let isScanning = false;
+
+function buildChildEnv() {
+  const existing = process.env.NODE_OPTIONS || '';
+  const hasFlag = existing.includes('--dns-result-order=');
+  const nodeOptions = hasFlag
+    ? existing
+    : `${existing} --dns-result-order=ipv4first`.trim();
+  return { ...process.env, NODE_OPTIONS: nodeOptions };
+}
+
+function validateScanTarget(rawTarget) {
+  if (typeof rawTarget !== 'string') return null;
+  const trimmed = rawTarget.trim();
+  if (!trimmed) return null;
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.href;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  // Allow relative fixtures/... paths only (block traversal and absolute paths)
+  if (/^fixtures\/[A-Za-z0-9._/-]+$/.test(trimmed) && !trimmed.includes('..')) {
+    const resolved = path.resolve(ROOT, trimmed);
+    const fixturesRoot = path.resolve(ROOT, 'fixtures');
+    if (resolved.startsWith(fixturesRoot + path.sep)) {
+      return trimmed;
+    }
+  }
+
+  return null;
+}
 const MAX_EXTERNAL_SCRIPT_BYTES = 250 * 1024;
 const SKIP_SCRIPT_URL_RE = /(google-analytics|googletagmanager|gtag|analytics|doubleclick|facebook\.net|connect\.facebook|hotjar|segment\.io|clarity\.ms|sentry|mixpanel|amplitude|intercom|adsbygoogle|telemetry|beacon)/i;
 
@@ -141,9 +185,19 @@ async function collectScriptsForClassify(targetSource) {
   const seen = new Set();
   const pending = [];
 
-  const browser = await chromium.launch({ headless: true });
+  let browser = null;
   try {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    browser = await chromium.launch({ headless: true, args: CHROMIUM_ARGS });
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, ignoreHTTPSErrors: true });
+    const page = await context.newPage();
+    await page.route('**/*', (route) => {
+      const rType = route.request().resourceType();
+      const url = route.request().url();
+      if (rType === 'media' || rType === 'websocket' || SKIP_SCRIPT_URL_RE.test(url)) {
+        return route.abort('blockedbyclient');
+      }
+      return route.continue();
+    });
     page.on('response', (response) => {
       const url = response.url();
       if (seen.has(url) || SKIP_SCRIPT_URL_RE.test(url)) return;
@@ -174,9 +228,14 @@ async function collectScriptsForClassify(targetSource) {
       );
     });
 
-    await page.goto(targetSource, { waitUntil: 'domcontentloaded', timeout: 30000 });
-    await page.waitForTimeout(1000);
-    if (pending.length > 0) await Promise.allSettled(pending);
+    await page.goto(targetSource, { waitUntil: 'domcontentloaded', timeout: 25000 });
+    await page.waitForTimeout(800);
+    if (pending.length > 0) {
+      await Promise.race([
+        Promise.allSettled(pending),
+        new Promise((resolve) => setTimeout(resolve, 3000))
+      ]);
+    }
 
     const inlineScripts = await page.evaluate(() =>
       Array.from(document.querySelectorAll('script'))
@@ -190,7 +249,7 @@ async function collectScriptsForClassify(targetSource) {
 
     return [...inlineScripts, ...externalScripts];
   } finally {
-    await browser.close();
+    if (browser) await browser.close().catch(() => {});
   }
 }
 
@@ -344,6 +403,79 @@ const server = http.createServer(async (req, res) => {
   const method = req.method || 'GET';
 
   try {
+    if (pathname === '/api/scan') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { error: 'Method not allowed' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const target = validateScanTarget(body.target);
+      if (!target) {
+        sendJson(res, 400, {
+          error: 'Invalid target. Enter an http:// or https:// URL, or a relative fixtures/... path.'
+        });
+        return;
+      }
+      if (isScanning) {
+        sendJson(res, 409, {
+          error: 'A scan is already in progress. Please wait for it to finish.'
+        });
+        return;
+      }
+
+      isScanning = true;
+      let currentStep = 'scan';
+      try {
+        const execOpts = {
+          cwd: ROOT,
+          timeout: SCAN_TIMEOUT_MS,
+          maxBuffer: 10 * 1024 * 1024,
+          env: buildChildEnv()
+        };
+
+        const scanRes = await execFileAsync(
+          process.execPath,
+          ['src/scanner/domScanner.js', target],
+          execOpts
+        );
+
+        currentStep = 'cluster';
+        const clusterRes = await execFileAsync(
+          process.execPath,
+          ['src/graph/cluster.js'],
+          execOpts
+        );
+
+        const clustersFile = path.join(ROOT, 'output', 'clusters.json');
+        const clusters = JSON.parse(await readFile(clustersFile, 'utf8'));
+        clusters.meta = {
+          ...(clusters.meta || {}),
+          source: target,
+          sourceUrl: target
+        };
+        await writeFile(clustersFile, JSON.stringify(clusters, null, 2), 'utf8');
+
+        const logs = {
+          scan: [scanRes.stdout, scanRes.stderr].filter(Boolean).join('\n').trim(),
+          cluster: [clusterRes.stdout, clusterRes.stderr].filter(Boolean).join('\n').trim()
+        };
+
+        sendJson(res, 200, { ok: true, target, clusters, logs });
+      } catch (err) {
+        const stderr = (err.stderr || '').toString().trim();
+        const detail = stderr || err.message || 'Unknown error';
+        console.error(`[${currentStep} error] ${target}: ${detail}`);
+        sendJson(res, 500, {
+          error: `[${currentStep}] ${detail}`,
+          step: currentStep,
+          stderr
+        });
+      } finally {
+        isScanning = false;
+      }
+      return;
+    }
+
     if (pathname === '/api/vault') {
       if (method !== 'GET') {
         sendJson(res, 405, { error: 'Method not allowed' });
@@ -409,28 +541,39 @@ const server = http.createServer(async (req, res) => {
       }
 
       let result;
-      if (modeUsed === 'behavioral') {
-        if (!target.source || !target.rootSelector) {
-          sendJson(res, 400, { error: 'Behavioral extraction requires a resolvable source and rootSelector.' });
-          return;
+      try {
+        if (modeUsed === 'behavioral') {
+          if (!target.source || !target.rootSelector) {
+            sendJson(res, 400, { error: 'Behavioral extraction requires a resolvable source and rootSelector.' });
+            return;
+          }
+          await probeFeature({
+            source: target.source,
+            rootSelector: target.rootSelector,
+            slug: target.slug
+          });
+          result = await replicateFromTrace(target.slug);
+        } else {
+          if (!hasClusterId) {
+            sendJson(res, 400, { error: 'Static extraction requires a numeric clusterId.' });
+            return;
+          }
+          result = await extractCluster({
+            clusterId: Number(body.clusterId),
+            slug: target.slug || undefined,
+            source: target.source || undefined,
+            clustersPath: body.clustersPath ? String(body.clustersPath) : undefined
+          });
         }
-        await probeFeature({
-          source: target.source,
-          rootSelector: target.rootSelector,
-          slug: target.slug
+      } catch (err) {
+        const detail = err.message || 'Unknown extraction error';
+        console.error(`[extract error] (${modeUsed}): ${detail}`);
+        sendJson(res, 500, {
+          error: `[extract] ${detail}`,
+          step: 'extract',
+          stderr: err.stderr ? String(err.stderr).trim() : ''
         });
-        result = await replicateFromTrace(target.slug);
-      } else {
-        if (!hasClusterId) {
-          sendJson(res, 400, { error: 'Static extraction requires a numeric clusterId.' });
-          return;
-        }
-        result = await extractCluster({
-          clusterId: Number(body.clusterId),
-          slug: target.slug || undefined,
-          source: target.source || undefined,
-          clustersPath: body.clustersPath ? String(body.clustersPath) : undefined
-        });
+        return;
       }
 
       const slug = result.manifest.slug;
@@ -518,6 +661,7 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`Stratum server listening at http://localhost:${PORT}`);
   console.log(`  Viewer:  http://localhost:${PORT}/src/viewer/`);
+  console.log(`  Scan:    POST http://localhost:${PORT}/api/scan`);
   console.log(`  Vault:   http://localhost:${PORT}/api/vault`);
   console.log(`  Extract: POST http://localhost:${PORT}/api/extract`);
 });

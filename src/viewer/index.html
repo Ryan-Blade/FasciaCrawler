@@ -413,6 +413,149 @@
       z-index: 200;
     }
 
+    /* Target Input Startup Overlay */
+    .target-overlay {
+      position: fixed;
+      inset: 0;
+      background: radial-gradient(circle at 30% 20%, rgba(30, 41, 59, 0.96) 0%, rgba(11, 17, 32, 0.98) 75%);
+      backdrop-filter: blur(6px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      z-index: 150;
+    }
+
+    .target-overlay.hidden {
+      display: none;
+    }
+
+    .target-card {
+      width: min(560px, 100%);
+      background-color: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 28px 30px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .target-card h2 {
+      font-size: 1.35rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: #ffffff;
+    }
+
+    .target-subtitle {
+      font-size: 0.88rem;
+      color: var(--muted);
+      line-height: 1.5;
+      margin-top: 4px;
+    }
+
+    .target-input {
+      width: 100%;
+      padding: 11px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background-color: #0b1120;
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 0.88rem;
+    }
+
+    .target-input:focus {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+      border-color: var(--accent);
+    }
+
+    .preset-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      align-items: center;
+    }
+
+    .preset-label {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin-right: 4px;
+    }
+
+    .preset-btn {
+      font-family: var(--mono);
+      font-size: 0.73rem;
+      padding: 4px 9px;
+      border-radius: 6px;
+      background-color: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--accent);
+      cursor: pointer;
+    }
+
+    .preset-btn:hover:not(:disabled) {
+      border-color: var(--accent);
+      background-color: rgba(56, 189, 248, 0.12);
+    }
+
+    .target-actions {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .target-actions .btn-primary {
+      flex: 2;
+      justify-content: center;
+      padding: 10px 16px;
+      font-size: 0.88rem;
+    }
+
+    .target-actions .btn {
+      flex: 1;
+      justify-content: center;
+      padding: 10px 14px;
+      font-size: 0.86rem;
+    }
+
+    .target-status {
+      display: none;
+      align-items: center;
+      gap: 9px;
+      font-size: 0.84rem;
+      color: var(--accent);
+      padding: 10px 12px;
+      border-radius: 8px;
+      background-color: rgba(56, 189, 248, 0.1);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+
+    .target-status.visible {
+      display: flex;
+    }
+
+    .target-error {
+      display: none;
+      font-size: 0.83rem;
+      line-height: 1.45;
+      color: #fecaca;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background-color: rgba(127, 29, 29, 0.35);
+      border: 1px solid #ef4444;
+      word-break: break-word;
+    }
+
+    .target-error.visible {
+      display: block;
+    }
+
     /* Cluster Tab Bar */
     .tabbar {
       display: flex;
@@ -816,6 +959,7 @@
         <button id="btn-layout-tree" type="button">Tree</button>
       </div>
       <button class="btn btn-primary" id="btn-extract-cluster" type="button" style="display:none">Extract &amp; Sandbox</button>
+      <button class="btn" id="btn-new-website" type="button">New Website</button>
       <div class="vault-menu-wrap">
         <button class="btn" id="btn-vault" type="button">Vault (0)</button>
         <div class="vault-dropdown" id="vault-dropdown"></div>
@@ -875,6 +1019,43 @@
     </aside>
   </main>
 
+  <div class="target-overlay" id="target-overlay" role="dialog" aria-modal="true" aria-label="Choose target website to scan">
+    <form class="target-card" id="target-form">
+      <div>
+        <h2>Stratum</h2>
+        <p class="target-subtitle">Enter any live webpage URL or local fixture path to scan its DOM, build the topology graph, cluster components, and extract reusable widgets.</p>
+      </div>
+
+      <input
+        id="target-input"
+        class="target-input"
+        type="text"
+        placeholder="https://books.toscrape.com or fixtures/sample.html"
+        autocomplete="off"
+        spellcheck="false"
+      >
+
+      <div class="preset-row">
+        <span class="preset-label">Presets</span>
+        <button type="button" class="preset-btn" data-preset="https://books.toscrape.com">https://books.toscrape.com</button>
+        <button type="button" class="preset-btn" data-preset="https://quotes.toscrape.com/">https://quotes.toscrape.com/</button>
+        <button type="button" class="preset-btn" data-preset="fixtures/sample.html">fixtures/sample.html</button>
+      </div>
+
+      <div class="target-actions">
+        <button type="submit" class="btn btn-primary" id="btn-generate-graph">Generate Topology Graph</button>
+        <button type="button" class="btn" id="btn-load-last-scan" style="display:none">Load Last Scan</button>
+      </div>
+
+      <div class="target-status" id="target-status">
+        <span class="spinner" style="border-top-color:var(--accent)"></span>
+        <span id="target-status-text">Scanning webpage DOM &amp; scripts...</span>
+      </div>
+
+      <div class="target-error" id="target-error"></div>
+    </form>
+  </div>
+
   <script>
     const CLUSTER_COLORS = [
       '#38bdf8', // sky
@@ -920,6 +1101,8 @@
     let selectedElementId = null;
     let vaultItems = [];
     let isExtracting = false;
+    let isScanningPage = false;
+    let currentScanTarget = null;
     let extractMode = 'auto'; // 'auto' | 'static' | 'behavioral'
     let sandboxModalEl = null;
     let sandboxCanvasTheme = 'light'; // 'light' | 'dark'
@@ -1529,7 +1712,10 @@
         const bodyPayload = {
           clusterId: activeClusterId,
           mode: extractMode,
-          ...(dynamicSlug ? { slug: dynamicSlug } : {})
+          ...(dynamicSlug ? { slug: dynamicSlug } : {}),
+          ...(currentScanTarget && !String(currentScanTarget).toLowerCase().endsWith('.json')
+            ? { source: currentScanTarget }
+            : {})
         };
         const payload = await fetchJsonSafe('/api/extract', {
           method: 'POST',
@@ -2394,23 +2580,183 @@
       }
     });
 
+    function normalizeClientTarget(raw) {
+      const trimmed = String(raw || '').trim();
+      if (!trimmed) return '';
+      if (/^https?:\/\//i.test(trimmed)) return trimmed;
+      if (trimmed.startsWith('fixtures/')) return trimmed;
+      // Auto-prepend https:// for bare domains like quotes.toscrape.com
+      if (/^[a-z0-9-]+(\.[a-z0-9-]+)+(\/.*)?$/i.test(trimmed)) {
+        return `https://${trimmed}`;
+      }
+      return trimmed;
+    }
+
+    function openTargetOverlay() {
+      const overlay = document.getElementById('target-overlay');
+      const errBox = document.getElementById('target-error');
+      const statusBox = document.getElementById('target-status');
+      if (errBox) {
+        errBox.textContent = '';
+        errBox.classList.remove('visible');
+      }
+      if (statusBox) statusBox.classList.remove('visible');
+      if (overlay) overlay.classList.remove('hidden');
+      const input = document.getElementById('target-input');
+      if (input) {
+        if (currentScanTarget && !input.value) input.value = currentScanTarget;
+        setTimeout(() => input.focus(), 40);
+      }
+      checkLastScanAvailable();
+    }
+
+    function hideTargetOverlay() {
+      const overlay = document.getElementById('target-overlay');
+      if (overlay) overlay.classList.add('hidden');
+    }
+
+    function resetAndLoadClusters(data, explicitTarget = null) {
+      unmountSandboxModal();
+      if (cy) {
+        cy.destroy();
+        cy = null;
+      }
+      activeClusterId = null;
+      hoveredNodeId = null;
+      selectedElementId = null;
+      enabledEdgeTypes.clear();
+      Object.keys(EDGE_COLORS).forEach((t) => enabledEdgeTypes.add(t));
+
+      currentScanTarget =
+        explicitTarget ||
+        data.meta?.sourceUrl ||
+        (data.meta?.source && !String(data.meta.source).toLowerCase().endsWith('.json')
+          ? data.meta.source
+          : null);
+
+      if (currentScanTarget) {
+        data.meta = {
+          ...(data.meta || {}),
+          source: currentScanTarget,
+          sourceUrl: currentScanTarget
+        };
+      }
+
+      initGraph(data);
+      hideTargetOverlay();
+    }
+
+    async function checkLastScanAvailable() {
+      const btn = document.getElementById('btn-load-last-scan');
+      if (!btn) return false;
+      try {
+        const res = await fetch(`/output/clusters.json?t=${Date.now()}`, {
+          method: 'HEAD',
+          cache: 'no-store'
+        });
+        btn.style.display = res.ok ? 'inline-flex' : 'none';
+        return res.ok;
+      } catch {
+        btn.style.display = 'none';
+        return false;
+      }
+    }
+
+    async function runScanFromOverlay(rawInput) {
+      if (isScanningPage) return;
+      const errBox = document.getElementById('target-error');
+      const statusBox = document.getElementById('target-status');
+      const statusText = document.getElementById('target-status-text');
+      const inputEl = document.getElementById('target-input');
+      const submitBtn = document.getElementById('btn-generate-graph');
+      const lastBtn = document.getElementById('btn-load-last-scan');
+      const presetBtns = document.querySelectorAll('.preset-btn');
+
+      const target = normalizeClientTarget(rawInput);
+      if (!target) {
+        errBox.textContent = 'Please enter a valid http:// or https:// URL, or a relative fixtures/... path.';
+        errBox.classList.add('visible');
+        return;
+      }
+      if (inputEl) inputEl.value = target;
+
+      errBox.textContent = '';
+      errBox.classList.remove('visible');
+      statusText.textContent = 'Scanning webpage DOM & scripts...';
+      statusBox.classList.add('visible');
+      isScanningPage = true;
+      submitBtn.disabled = true;
+      lastBtn.disabled = true;
+      inputEl.disabled = true;
+      presetBtns.forEach((b) => { b.disabled = true; });
+      submitBtn.innerHTML = '<span class="spinner"></span> Scanning…';
+
+      const phaseTimer = setTimeout(() => {
+        if (isScanningPage && statusText) {
+          statusText.textContent = 'Building clusters & topology graph...';
+        }
+      }, 2600);
+
+      try {
+        const payload = await fetchJsonSafe('/api/scan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ target })
+        });
+        if (!payload.ok || !payload.clusters) {
+          throw new Error(payload.error || 'Scan completed without cluster data.');
+        }
+        resetAndLoadClusters(payload.clusters, payload.target || target);
+        showToast(`Scanned ${payload.target || target} (${payload.clusters.meta?.communityCount ?? 0} clusters)`);
+      } catch (err) {
+        errBox.textContent = err.message || 'Scan failed.';
+        errBox.classList.add('visible');
+      } finally {
+        clearTimeout(phaseTimer);
+        isScanningPage = false;
+        statusBox.classList.remove('visible');
+        submitBtn.disabled = false;
+        lastBtn.disabled = false;
+        inputEl.disabled = false;
+        presetBtns.forEach((b) => { b.disabled = false; });
+        submitBtn.textContent = 'Generate Topology Graph';
+      }
+    }
+
+    document.getElementById('btn-new-website').addEventListener('click', openTargetOverlay);
+
+    document.querySelectorAll('.preset-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const inputEl = document.getElementById('target-input');
+        if (inputEl) {
+          inputEl.value = btn.dataset.preset;
+          inputEl.focus();
+        }
+      });
+    });
+
+    document.getElementById('target-form').addEventListener('submit', (evt) => {
+      evt.preventDefault();
+      const inputEl = document.getElementById('target-input');
+      runScanFromOverlay(inputEl ? inputEl.value : '');
+    });
+
+    document.getElementById('btn-load-last-scan').addEventListener('click', async () => {
+      const errBox = document.getElementById('target-error');
+      errBox.classList.remove('visible');
+      try {
+        const data = await fetchJsonSafe(`/output/clusters.json?t=${Date.now()}`, { cache: 'no-store' });
+        resetAndLoadClusters(data);
+      } catch (err) {
+        errBox.textContent = `Could not load last scan: ${err.message}`;
+        errBox.classList.add('visible');
+      }
+    });
+
     async function boot() {
       refreshVault();
-      try {
-        const res = await fetch('../../output/clusters.json', { cache: 'no-store' });
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status} ${res.statusText}`);
-        }
-        const data = await res.json();
-        initGraph(data);
-      } catch (err) {
-        showError(
-          `<strong>Could not load <code>../../output/clusters.json</code></strong><br>` +
-          `${escapeHtml(err.message)}<br><br>` +
-          `Serve the repository root over HTTP and open <code>/src/viewer/index.html</code>:<br>` +
-          `<code>npm start</code> (or <code>node src/server.js</code>)`
-        );
-      }
+      await checkLastScanAvailable();
+      openTargetOverlay();
     }
 
     boot();

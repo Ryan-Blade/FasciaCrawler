@@ -10,8 +10,11 @@ const VIEWPORT = { width: 1280, height: 900 };
 const DEFAULT_CLUSTERS_PATH = 'output/clusters.json';
 const DEFAULT_VAULT_DIR = 'vault';
 const MAX_EXTERNAL_SCRIPT_BYTES = 250 * 1024;
-const REMOTE_GOTO_TIMEOUT_MS = 30000;
-const REMOTE_SETTLE_WAIT_MS = 1200;
+const REMOTE_GOTO_TIMEOUT_MS = 25000;
+const REMOTE_SETTLE_WAIT_MS = 800;
+const CHROMIUM_ARGS = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
+const BLOCKED_RESOURCE_TYPES = new Set(['media', 'websocket']);
+const VIDEO_URL_RE = /\.(mp4|webm|m3u8|mov|avi|ogg|mkv)(\?|$)/i;
 const SKIP_SCRIPT_URL_RE = /(google-analytics|googletagmanager|gtag|analytics|doubleclick|facebook\.net|connect\.facebook|hotjar|segment\.io|clarity\.ms|sentry|mixpanel|amplitude|intercom|adsbygoogle|telemetry|beacon)/i;
 const VAR_REF_RE = /var\(\s*(--[A-Za-z0-9_-]+)/g;
 const CUSTOM_PROP_DECL_RE = /(--[A-Za-z0-9_-]+)\s*:\s*([^;]+)/g;
@@ -122,6 +125,102 @@ function parseCssRulesFromText(rawCss) {
 
   walkBlock(0, css.length, null);
   return rules;
+}
+
+const KNOWN_PSEUDO_RE = /^:(?:not|is|where|has|nth-child|nth-last-child|nth-of-type|nth-last-of-type|first-child|last-child|only-child|first-of-type|last-of-type|only-of-type|hover|focus|focus-visible|focus-within|active|visited|link|checked|disabled|enabled|empty|root|target|placeholder-shown|required|optional|valid|invalid|read-only|read-write|before|after)\b/i;
+
+function cssEscapeIdent(raw) {
+  const str = String(raw);
+  let out = '';
+  for (let i = 0; i < str.length; i += 1) {
+    const ch = str[i];
+    const code = str.charCodeAt(i);
+    if (code === 0) {
+      out += '\uFFFD';
+    } else if ((code >= 1 && code <= 31) || code === 127 || (i === 0 && code >= 48 && code <= 57)) {
+      out += `\\${code.toString(16)} `;
+    } else if (i === 1 && code >= 48 && code <= 57 && str.charCodeAt(0) === 45) {
+      out += `\\${code.toString(16)} `;
+    } else if (i === 0 && ch === '-' && str.length === 1) {
+      out += '\\-';
+    } else if (/^[A-Za-z0-9_-]$/.test(ch) || code >= 0x80) {
+      out += ch;
+    } else {
+      out += `\\${ch}`;
+    }
+  }
+  return out;
+}
+
+/**
+ * Sanitizes unescaped numeric IDs (#50976255 -> [id="50976255"]) and Tailwind/special
+ * class tokens (e.g., .sm:flex, .w-1/2, .p-[12px]) while preserving real pseudo-classes.
+ */
+export function sanitizeCssSelector(selector) {
+  if (!selector || typeof selector !== 'string') return '';
+  // First escape Tailwind-style bracketed arbitrary values inside class tokens (e.g. .p-[12px], .bg-[#fff])
+  // without touching real attribute selectors containing "=" or standalone [attr]
+  const preEscaped = selector.replace(/(\.[A-Za-z0-9_:\\/-]*)\[([^\]=]+)\]/g, (full, prefix, inner) => {
+    // Preserve real attribute presence selectors like .btn[disabled]
+    if (/^(disabled|checked|hidden|selected|open|required|readonly|multiple|href|src|type|role|id|name|value|aria-|data-)/i.test(inner)) {
+      return full;
+    }
+    const escapedInner = inner.replace(/([#:.\/()!%,])/g, '\\$1');
+    return `${prefix}\\[${escapedInner}\\]`;
+  });
+
+  // Process each compound selector segment while keeping combinators and real attribute brackets intact.
+  // Also absorbs escaped Tailwind bracket values like .bg-\[#fff\] before matching #id tokens.
+  return preEscaped.replace(/(\[[^\]]*\]|"(?:\\.|[^"])*"|'(?:\\.|[^'])*')|([#.])((?:\\.|[^\s>+~.#[\],])+)/g, (full, quotedOrAttr, sigil, token) => {
+    if (quotedOrAttr) return quotedOrAttr;
+
+    if (sigil === '#') {
+      // Unescape first so we don't double-escape already-escaped tokens
+      const rawId = token.replace(/\\(.)/g, '$1');
+      if (/^\d/.test(rawId) || /[^A-Za-z0-9_-]/.test(rawId)) {
+        const escapedAttr = rawId.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        return `[id="${escapedAttr}"]`;
+      }
+      return `#${cssEscapeIdent(rawId)}`;
+    }
+
+    // Class token: split off any trailing known pseudo-class/element (e.g. .title:nth-of-type(1))
+    let classPart = token;
+    let trailingPseudo = '';
+    const colonIdx = token.indexOf(':');
+    if (colonIdx !== -1) {
+      // Check from right to left for a real CSS pseudo-class/element suffix
+      let searchIdx = colonIdx;
+      while (searchIdx !== -1) {
+        const candidate = token.slice(searchIdx);
+        if (KNOWN_PSEUDO_RE.test(candidate)) {
+          classPart = token.slice(0, searchIdx);
+          trailingPseudo = candidate;
+          break;
+        }
+        searchIdx = token.indexOf(':', searchIdx + 1);
+      }
+    }
+
+    const rawCls = classPart.replace(/\\(.)/g, '$1');
+    return `.${cssEscapeIdent(rawCls)}${trailingPseudo}`;
+  });
+}
+
+/**
+ * Strips numeric #id / [id="123..."] segments from a selector so live-shifting
+ * rows (e.g., Hacker News tr#50976255) fall back to their structural path.
+ */
+export function stripNumericIdsFromSelector(selector) {
+  if (!selector || typeof selector !== 'string') return '';
+  const stripped = selector
+    .replace(/\[id=["']?\d[^"'\]]*["']?\]/gi, '')
+    .replace(/#\d[^\s>+~.:[\],]*/g, '')
+    .replace(/\s*>\s*>\s*/g, ' > ')
+    .replace(/^\s*>\s*|\s*>\s*$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return stripped === selector.trim() ? '' : stripped;
 }
 
 function isHttpUrl(value) {
@@ -420,7 +519,17 @@ export async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynam
     // Prefer exact domPath (preserves :nth-of-type for repeated classes like li.col-xs-6 / div.page_inner)
     if (node.domPath) queries.push(node.domPath);
     if (node.attributes?.id) queries.push(`#${node.attributes.id}`);
+
+    const expanded = [];
     for (const q of queries) {
+      expanded.push(q);
+      const sanitized = sanitizeCssSelector(q);
+      if (sanitized && sanitized !== q) expanded.push(sanitized);
+      const stripped = stripNumericIdsFromSelector(sanitized || q);
+      if (stripped) expanded.push(stripped);
+    }
+
+    for (const q of expanded) {
       try {
         const res = await cdp.send('DOM.querySelector', {
           nodeId: docRoot.nodeId,
@@ -714,6 +823,63 @@ export async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynam
     const matchedSelectorSet = new Set(
       await page.evaluate(
         ({ rootPaths, rootIds, candidates }) => {
+          const knownPseudoRe = /^:(?:not|is|where|has|nth-child|nth-last-child|nth-of-type|nth-last-of-type|first-child|last-child|only-child|first-of-type|last-of-type|only-of-type|hover|focus|focus-visible|focus-within|active|visited|link|checked|disabled|enabled|empty|root|target|placeholder-shown|required|optional|valid|invalid|read-only|read-write|before|after)\b/i;
+          const sanitizeSel = (sel) =>
+            String(sel || '')
+              .replace(/(\.[A-Za-z0-9_:\\/-]*)\[([^\]=]+)\]/g, (full, prefix, inner) => {
+                if (/^(disabled|checked|hidden|selected|open|required|readonly|multiple|href|src|type|role|id|name|value|aria-|data-)/i.test(inner)) return full;
+                return `${prefix}\\[${inner.replace(/([#:.\/()!%,])/g, '\\$1')}\\]`;
+              })
+              .replace(/(\[[^\]]*\]|"(?:\\.|[^"])*"|'(?:\\.|[^'])*')|([#.])((?:\\.|[^\s>+~.#[\],])+)/g, (full, qa, sigil, tok) => {
+              if (qa) return qa;
+              if (sigil === '#') {
+                const raw = tok.replace(/\\(.)/g, '$1');
+                if (/^\d/.test(raw) || /[^A-Za-z0-9_-]/.test(raw)) {
+                  return `[id="${raw.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`;
+                }
+                return `#${CSS.escape(raw)}`;
+              }
+              let clsPart = tok;
+              let pseudo = '';
+              let idx = tok.indexOf(':');
+              while (idx !== -1) {
+                const cand = tok.slice(idx);
+                if (knownPseudoRe.test(cand)) {
+                  clsPart = tok.slice(0, idx);
+                  pseudo = cand;
+                  break;
+                }
+                idx = tok.indexOf(':', idx + 1);
+              }
+              return `.${CSS.escape(clsPart.replace(/\\(.)/g, '$1'))}${pseudo}`;
+            });
+          const stripNumIds = (sel) => {
+            const s = String(sel || '')
+              .replace(/\[id=["']?\d[^"'\]]*["']?\]/gi, '')
+              .replace(/#\d[^\s>+~.:[\],]*/g, '')
+              .replace(/\s*>\s*>\s*/g, ' > ')
+              .replace(/^\s*>\s*|\s*>\s*$/g, '')
+              .replace(/\s{2,}/g, ' ')
+              .trim();
+            return s === String(sel || '').trim() ? '' : s;
+          };
+          const safeQuerySelector = (root, sel) => {
+            if (!root || !sel) return null;
+            let el = null;
+            try { el = root.querySelector(sel); } catch { el = null; }
+            if (el) return el;
+            const san = sanitizeSel(sel);
+            if (san && san !== sel) {
+              try { el = root.querySelector(san); } catch { el = null; }
+              if (el) return el;
+            }
+            const stripped = stripNumIds(san || sel);
+            if (stripped) {
+              try { el = root.querySelector(stripped); } catch { el = null; }
+            }
+            return el;
+          };
+
           const targetEls = new Set();
           const addSubtree = (el) => {
             if (!el) return;
@@ -722,11 +888,7 @@ export async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynam
           };
           for (const id of rootIds) addSubtree(document.getElementById(id));
           for (const p of rootPaths) {
-            try {
-              addSubtree(document.querySelector(p));
-            } catch {
-              // ignore
-            }
+            addSubtree(safeQuerySelector(document, p));
           }
 
           const hits = [];
@@ -867,15 +1029,68 @@ async function extractRootMarkup(page, rootNodes, isRemote, closestSelectors = [
         });
       }
 
+      const knownPseudoRe = /^:(?:not|is|where|has|nth-child|nth-last-child|nth-of-type|nth-last-of-type|first-child|last-child|only-child|first-of-type|last-of-type|only-of-type|hover|focus|focus-visible|focus-within|active|visited|link|checked|disabled|enabled|empty|root|target|placeholder-shown|required|optional|valid|invalid|read-only|read-write|before|after)\b/i;
+      const sanitizeSel = (sel) =>
+        String(sel || '')
+          .replace(/(\.[A-Za-z0-9_:\\/-]*)\[([^\]=]+)\]/g, (full, prefix, inner) => {
+            if (/^(disabled|checked|hidden|selected|open|required|readonly|multiple|href|src|type|role|id|name|value|aria-|data-)/i.test(inner)) return full;
+            return `${prefix}\\[${inner.replace(/([#:.\/()!%,])/g, '\\$1')}\\]`;
+          })
+          .replace(/(\[[^\]]*\]|"(?:\\.|[^"])*"|'(?:\\.|[^'])*')|([#.])((?:\\.|[^\s>+~.#[\],])+)/g, (full, qa, sigil, tok) => {
+          if (qa) return qa;
+          if (sigil === '#') {
+            const raw = tok.replace(/\\(.)/g, '$1');
+            if (/^\d/.test(raw) || /[^A-Za-z0-9_-]/.test(raw)) {
+              return `[id="${raw.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`;
+            }
+            return `#${CSS.escape(raw)}`;
+          }
+          let clsPart = tok;
+          let pseudo = '';
+          let idx = tok.indexOf(':');
+          while (idx !== -1) {
+            const cand = tok.slice(idx);
+            if (knownPseudoRe.test(cand)) {
+              clsPart = tok.slice(0, idx);
+              pseudo = cand;
+              break;
+            }
+            idx = tok.indexOf(':', idx + 1);
+          }
+          return `.${CSS.escape(clsPart.replace(/\\(.)/g, '$1'))}${pseudo}`;
+        });
+      const stripNumIds = (sel) => {
+        const s = String(sel || '')
+          .replace(/\[id=["']?\d[^"'\]]*["']?\]/gi, '')
+          .replace(/#\d[^\s>+~.:[\],]*/g, '')
+          .replace(/\s*>\s*>\s*/g, ' > ')
+          .replace(/^\s*>\s*|\s*>\s*$/g, '')
+          .replace(/\s{2,}/g, ' ')
+          .trim();
+        return s === String(sel || '').trim() ? '' : s;
+      };
+      const safeQuerySelector = (root, sel) => {
+        if (!root || !sel) return null;
+        let el = null;
+        try { el = root.querySelector(sel); } catch { el = null; }
+        if (el) return el;
+        const san = sanitizeSel(sel);
+        if (san && san !== sel) {
+          try { el = root.querySelector(san); } catch { el = null; }
+          if (el) return el;
+        }
+        const stripped = stripNumIds(san || sel);
+        if (stripped) {
+          try { el = root.querySelector(stripped); } catch { el = null; }
+        }
+        return el;
+      };
+
       for (const desc of roots) {
         let el = null;
         // Prefer exact domPath (with :nth-of-type) so repeated classes match the exact cluster node
         if (desc.domPath) {
-          try {
-            el = document.querySelector(desc.domPath);
-          } catch {
-            el = null;
-          }
+          el = safeQuerySelector(document, desc.domPath);
         }
         if (!el && desc.id) {
           el = document.getElementById(desc.id);
@@ -1400,10 +1615,27 @@ export async function extractCluster({
   const seenExternalUrls = new Set();
   const pendingExternalReads = [];
 
-  const browser = await chromium.launch({ headless: true });
+  let browser = null;
   try {
+    browser = await chromium.launch({ headless: true, args: CHROMIUM_ARGS });
     const context = await browser.newContext({ viewport: VIEWPORT, ignoreHTTPSErrors: true });
     const page = await context.newPage();
+
+    if (isRemote) {
+      await page.route('**/*', (route) => {
+        const req = route.request();
+        const rType = req.resourceType();
+        const reqUrl = req.url();
+        if (
+          BLOCKED_RESOURCE_TYPES.has(rType) ||
+          VIDEO_URL_RE.test(reqUrl) ||
+          SKIP_SCRIPT_URL_RE.test(reqUrl)
+        ) {
+          return route.abort('blockedbyclient');
+        }
+        return route.continue();
+      });
+    }
 
     if (isRemote && targetOrigin) {
       page.on('response', (response) => {
@@ -1436,15 +1668,14 @@ export async function extractCluster({
       });
     }
 
-    if (isRemote) {
-      await page.goto(gotoUrl, { waitUntil: 'domcontentloaded', timeout: REMOTE_GOTO_TIMEOUT_MS });
-      await page.waitForTimeout(REMOTE_SETTLE_WAIT_MS);
-    } else {
-      await page.goto(gotoUrl, { waitUntil: 'load', timeout: REMOTE_GOTO_TIMEOUT_MS });
-    }
+    await page.goto(gotoUrl, { waitUntil: 'domcontentloaded', timeout: REMOTE_GOTO_TIMEOUT_MS });
+    await page.waitForTimeout(REMOTE_SETTLE_WAIT_MS);
 
     if (pendingExternalReads.length > 0) {
-      await Promise.allSettled(pendingExternalReads);
+      await Promise.race([
+        Promise.allSettled(pendingExternalReads),
+        new Promise((resolve) => setTimeout(resolve, 3000))
+      ]);
     }
 
     const cdp = await page.context().newCDPSession(page);
@@ -1562,7 +1793,7 @@ export async function extractCluster({
       bundlePath
     };
   } finally {
-    await browser.close();
+    if (browser) await browser.close().catch(() => {});
   }
 }
 

@@ -1,0 +1,33 @@
+{
+  "name": "stratum",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "scan": "node src/scanner/domScanner.js",
+    "cluster": "node src/graph/cluster.js",
+    "pipeline": "npm run validate",
+    "start": "node src/server.js",
+    "extract": "node src/extractor/staticExtractor.js",
+    "probe": "node src/extractor/behavioralProbe.js",
+    "replicate": "node src/extractor/behavioralReplicator.js",
+    "validate": "node src/utils/validateSchema.js --clustered"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "acorn": "^8.19.2",
+    "acorn-walk": "^8.3.5",
+    "diff": "^9.0.0",
+    "esbuild": "^0.28.2",
+    "graphology": "^0.26.0",
+    "graphology-communities-louvain": "^2.0.2",
+    "playwright": "^1.66.1"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
+  }
+}

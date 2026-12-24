@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Stratum — Obfuscated Pricing &amp; Plan Switcher Fixture</title>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --border: #cbd5e1;
+      --border-strong: #94a3b8;
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #4f46e5;
+      --accent-soft: #eef2ff;
+      --accent-hover: #4338ca;
+      --badge-bg: #dcfce7;
+      --badge-fg: #166534;
+      --radius: 14px;
+      --shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: radial-gradient(circle at 20% 0%, #e0e7ff 0%, var(--bg) 52%);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 32px 20px;
+      line-height: 1.5;
+    }
+
+    .pricing-widget {
+      width: 100%;
+      max-width: 960px;
+      background-color: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+
+    .pricing-header {
+      padding: 28px 32px 22px;
+      border-bottom: 1px solid #e2e8f0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+      flex-wrap: wrap;
+    }
+
+    .pricing-title {
+      font-size: 1.5rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .pricing-subtitle {
+      font-size: 0.92rem;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .billing-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .billing-label {
+      font-size: 0.88rem;
+      font-weight: 600;
+      color: var(--muted);
+    }
+
+    .billing-toggle {
+      position: relative;
+      width: 52px;
+      height: 28px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background-color: #e2e8f0;
+      cursor: pointer;
+      padding: 0;
+      transition: background-color 0.2s ease, border-color 0.2s ease;
+    }
+
+    .billing-toggle::after {
+      content: "";
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background-color: #ffffff;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.2);
+      transition: transform 0.2s ease;
+    }
+
+    .billing-toggle.is-annual {
+      background-color: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .billing-toggle.is-annual::after {
+      transform: translateX(24px);
+    }
+
+    .billing-toggle:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .save-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background-color: var(--badge-bg);
+      color: var(--badge-fg);
+      font-size: 0.76rem;
+      font-weight: 700;
+      letter-spacing: 0.01em;
+      opacity: 0;
+      visibility: hidden;
+      transform: translateY(-2px);
+      transition: opacity 0.18s ease, visibility 0.18s ease, transform 0.18s ease;
+    }
+
+    .save-badge.is-visible {
+      opacity: 1;
+      visibility: visible;
+      transform: translateY(0);
+    }
+
+    .plans-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+      padding: 26px 32px;
+    }
+
+    .plan-card {
+      appearance: none;
+      text-align: left;
+      font-family: inherit;
+      color: inherit;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 22px;
+      border-radius: var(--radius);
+      border: 2px solid #e2e8f0;
+      background-color: var(--surface);
+      cursor: pointer;
+      transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+    }
+
+    .plan-card:hover {
+      border-color: #a5b4fc;
+    }
+
+    .plan-card:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .plan-card.is-selected {
+      border-color: var(--accent);
+      background-color: var(--accent-soft);
+      box-shadow: 0 6px 20px rgba(79, 70, 229, 0.14);
+    }
+
+    .plan-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .plan-name {
+      font-size: 1.08rem;
+      font-weight: 700;
+    }
+
+    .plan-pill {
+      font-size: 0.7rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background-color: var(--accent);
+      color: #ffffff;
+    }
+
+    .plan-price-row {
+      display: flex;
+      align-items: baseline;
+      gap: 4px;
+    }
+
+    .plan-amount {
+      font-size: 2rem;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      color: var(--text);
+    }
+
+    .plan-unit {
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    .plan-features {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-size: 0.86rem;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .plan-features li::before {
+      content: "✓ ";
+      color: var(--accent);
+      font-weight: 700;
+    }
+
+    .summary-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+      flex-wrap: wrap;
+      padding: 20px 32px;
+      background-color: #f8fafc;
+      border-top: 1px solid #e2e8f0;
+    }
+
+    .summary-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 220px;
+    }
+
+    .summary-eyebrow {
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+
+    .summary-text {
+      font-size: 0.96rem;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .stepper-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .stepper-label {
+      font-size: 0.84rem;
+      font-weight: 600;
+      color: var(--muted);
+    }
+
+    .seat-stepper {
+      display: inline-flex;
+      align-items: center;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background-color: var(--surface);
+      overflow: hidden;
+    }
+
+    .stepper-btn {
+      width: 34px;
+      height: 34px;
+      border: none;
+      background-color: var(--surface);
+      color: var(--text);
+      font-size: 1.1rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .stepper-btn:hover {
+      background-color: #eef2ff;
+      color: var(--accent);
+    }
+
+    .stepper-btn:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: -2px;
+    }
+
+    .seat-count {
+      min-width: 38px;
+      text-align: center;
+      font-size: 0.95rem;
+      font-weight: 700;
+      border-left: 1px solid #e2e8f0;
+      border-right: 1px solid #e2e8f0;
+      line-height: 34px;
+    }
+
+    .total-box {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      min-width: 130px;
+    }
+
+    .total-price {
+      font-size: 1.45rem;
+      font-weight: 800;
+      color: var(--accent);
+      letter-spacing: -0.02em;
+    }
+
+    @media (max-width: 760px) {
+      .plans-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .pricing-header,
+      .plans-grid,
+      .summary-footer {
+        padding-left: 20px;
+        padding-right: 20px;
+      }
+
+      .total-box {
+        align-items: flex-start;
+      }
+    }
+  </style>
+</head>
+<body>
+  <section id="pricing-widget" class="pricing-widget" aria-label="Pricing and plan switcher">
+    <header class="pricing-header">
+      <div>
+        <h1 class="pricing-title">Simple, transparent pricing</h1>
+        <p class="pricing-subtitle">Choose a plan and scale seats as your team grows.</p>
+      </div>
+
+      <div class="billing-bar">
+        <span class="billing-label">Monthly</span>
+        <button
+          id="billing-toggle"
+          class="billing-toggle"
+          type="button"
+          role="switch"
+          aria-checked="false"
+          aria-label="Toggle annual billing"
+        ></button>
+        <span id="billing-period-label" class="billing-label">Annual</span>
+        <span id="save-badge" class="save-badge" aria-live="polite">Save 20%</span>
+      </div>
+    </header>
+
+    <div class="plans-grid" role="group" aria-label="Select a plan">
+      <button type="button" class="plan-card" data-plan="starter" aria-pressed="false">
+        <div class="plan-head">
+          <span class="plan-name">Starter</span>
+        </div>
+        <div class="plan-price-row">
+          <span class="plan-amount">$15</span>
+          <span class="plan-unit">/ seat / mo</span>
+        </div>
+        <ul class="plan-features">
+          <li>Up to 5 projects</li>
+          <li>Basic analytics &amp; exports</li>
+          <li>Email support</li>
+        </ul>
+      </button>
+
+      <button type="button" class="plan-card is-selected" data-plan="pro" aria-pressed="true">
+        <div class="plan-head">
+          <span class="plan-name">Pro</span>
+          <span class="plan-pill">Popular</span>
+        </div>
+        <div class="plan-price-row">
+          <span class="plan-amount">$30</span>
+          <span class="plan-unit">/ seat / mo</span>
+        </div>
+        <ul class="plan-features">
+          <li>Unlimited projects</li>
+          <li>Automated workflows &amp; API</li>
+          <li>Priority chat support</li>
+        </ul>
+      </button>
+
+      <button type="button" class="plan-card" data-plan="team" aria-pressed="false">
+        <div class="plan-head">
+          <span class="plan-name">Team</span>
+        </div>
+        <div class="plan-price-row">
+          <span class="plan-amount">$50</span>
+          <span class="plan-unit">/ seat / mo</span>
+        </div>
+        <ul class="plan-features">
+          <li>SSO &amp; audit logs</li>
+          <li>Shared component vaults</li>
+          <li>Dedicated account lead</li>
+        </ul>
+      </button>
+    </div>
+
+    <footer id="selected-plan-summary" class="summary-footer">
+      <div class="summary-meta">
+        <span class="summary-eyebrow">Selected Plan</span>
+        <span id="billing-status" class="summary-text">Pro · 3 seats · Monthly</span>
+      </div>
+
+      <div class="stepper-group">
+        <span class="stepper-label">Seats</span>
+        <div class="seat-stepper">
+          <button id="seat-dec" class="stepper-btn" type="button" aria-label="Decrease seats">&minus;</button>
+          <span id="seat-count" class="seat-count" aria-live="polite">3</span>
+          <button id="seat-inc" class="stepper-btn" type="button" aria-label="Increase seats">+</button>
+        </div>
+      </div>
+
+      <div class="total-box">
+        <span class="summary-eyebrow">Estimated Total</span>
+        <span id="total-price" class="total-price">$90/mo</span>
+      </div>
+    </footer>
+  </section>
+
+  <script>
+    (function () {
+      var _0x4f2a = [
+        "cHJpY2luZy13aWRnZXQ=",
+        "YmlsbGluZy10b2dnbGU=",
+        "c2F2ZS1iYWRnZQ==",
+        "c2VhdC1kZWM=",
+        "c2VhdC1pbmM=",
+        "c2VhdC1jb3VudA==",
+        "c2VsZWN0ZWQtcGxhbi1zdW1tYXJ5",
+        "dG90YWwtcHJpY2U=",
+        "YmlsbGluZy1wZXJpb2QtbGFiZWw=",
+        "YmlsbGluZy1zdGF0dXM=",
+        "LnBsYW4tY2FyZA==",
+        "LnBsYW4tYW1vdW50",
+        "ZGF0YS1wbGFu",
+        "c3RhcnRlcg==",
+        "cHJv",
+        "dGVhbQ==",
+        "U3RhcnRlcg==",
+        "UHJv",
+        "VGVhbQ==",
+        "aXMtc2VsZWN0ZWQ=",
+        "aXMtdmlzaWJsZQ==",
+        "aXMtYW5udWFs",
+        "YXJpYS1jaGVja2Vk",
+        "YXJpYS1wcmVzc2Vk",
+        "Y2xpY2s=",
+        "Y2hhbmdl",
+        "YWRkRXZlbnRMaXN0ZW5lcg==",
+        "Z2V0RWxlbWVudEJ5SWQ=",
+        "cXVlcnlTZWxlY3RvckFsbA==",
+        "cXVlcnlTZWxlY3Rvcg==",
+        "Y2xhc3NMaXN0",
+        "c2V0QXR0cmlidXRl",
+        "Z2V0QXR0cmlidXRl",
+        "dGV4dENvbnRlbnQ=",
+        "dG9nZ2xl",
+        "YWRk",
+        "cmVtb3Zl",
+        "Zm9yRWFjaA==",
+        "dHJ1ZQ==",
+        "ZmFsc2U=",
+        "U2F2ZSAyMCU=",
+        "TW9udGhseQ==",
+        "QW5udWFs",
+        "L21v",
+        "c2VhdA==",
+        "c2VhdHM=",
+        "cmV0dXJuIChmdW5jdGlvbihfYSxfYil7cmV0dXJuIF9hKl9iO30pOw==",
+        "IMK3IA==",
+        "YmlsbGVkICQ=",
+        "L3ly",
+        "IOKAlCAk",
+        "MnwwfDR8MXwz"
+      ];
+
+      var _0x91c3 = new TextDecoder();
+      function _0x1d8e(_0x2b7e) {
+        var _0x6c41 = atob(_0x4f2a[_0x2b7e]);
+        var _0x5f09 = new Uint8Array(_0x6c41.length);
+        for (var _0x8a12 = 0; _0x8a12 < _0x6c41.length; _0x8a12++) {
+          _0x5f09[_0x8a12] = _0x6c41.charCodeAt(_0x8a12);
+        }
+        return _0x91c3.decode(_0x5f09);
+      }
+
+      var _0x3e4b = (0, eval)('Math.round');
+      var _0x7a55 = new Function(_0x1d8e(46))();
+      var _0x2f18 = document;
+      var _0x88c0 = {
+        _0xa: 0,
+        _0xb: _0x1d8e(14),
+        _0xc: 3,
+        _0xd: {},
+        _0xe: {}
+      };
+      _0x88c0._0xd[_0x1d8e(13)] = 15;
+      _0x88c0._0xd[_0x1d8e(14)] = 30;
+      _0x88c0._0xd[_0x1d8e(15)] = 50;
+      _0x88c0._0xe[_0x1d8e(13)] = _0x1d8e(16);
+      _0x88c0._0xe[_0x1d8e(14)] = _0x1d8e(17);
+      _0x88c0._0xe[_0x1d8e(15)] = _0x1d8e(18);
+
+      var _0x5c91 = _0x2f18[_0x1d8e(27)](_0x1d8e(0));
+      var _0x41d2 = _0x2f18[_0x1d8e(27)](_0x1d8e(1));
+      var _0x63f0 = _0x2f18[_0x1d8e(27)](_0x1d8e(2));
+      var _0x74a3 = _0x2f18[_0x1d8e(27)](_0x1d8e(3));
+      var _0x85b4 = _0x2f18[_0x1d8e(27)](_0x1d8e(4));
+      var _0x96c5 = _0x2f18[_0x1d8e(27)](_0x1d8e(5));
+      var _0x17d6 = _0x2f18[_0x1d8e(27)](_0x1d8e(7));
+      var _0x28e7 = _0x2f18[_0x1d8e(27)](_0x1d8e(9));
+      var _0x39f8 = _0x5c91[_0x1d8e(28)](_0x1d8e(10));
+
+      function _0x4b0d(_0x10a9) {
+        var _0x21ba = _0x88c0._0xd[_0x10a9] || 0;
+        return _0x88c0._0xa ? _0x3e4b(_0x7a55(_0x21ba, 0.8)) : _0x21ba;
+      }
+
+      function _0x5c1e() {
+        var _0x6d2f = _0x1d8e(51).split('|');
+        var _0x7e30 = 0;
+        var _0x8f41 = 0;
+        var _0x9a52 = 0;
+        while (!![]) {
+          switch (_0x6d2f[_0x7e30++]) {
+            case '0':
+              _0x39f8[_0x1d8e(37)](function (_0xab63) {
+                var _0xbc74 = _0xab63[_0x1d8e(32)](_0x1d8e(12));
+                var _0xcd85 = _0xab63[_0x1d8e(29)](_0x1d8e(11));
+                var _0xde96 = _0x4b0d(_0xbc74);
+                var _0xefa7 = _0xbc74 === _0x88c0._0xb;
+                _0xcd85[_0x1d8e(33)] = '$' + _0xde96;
+                _0xab63[_0x1d8e(30)][_0x1d8e(34)](_0x1d8e(19), _0xefa7);
+                _0xab63[_0x1d8e(31)](_0x1d8e(23), _0xefa7 ? _0x1d8e(38) : _0x1d8e(39));
+              });
+              continue;
+            case '1':
+              _0x96c5[_0x1d8e(33)] = String(_0x88c0._0xc);
+              _0x17d6[_0x1d8e(33)] = '$' + _0x8f41 + _0x1d8e(43);
+              continue;
+            case '2':
+              _0x41d2[_0x1d8e(30)][_0x1d8e(34)](_0x1d8e(21), !!_0x88c0._0xa);
+              _0x41d2[_0x1d8e(31)](_0x1d8e(22), _0x88c0._0xa ? _0x1d8e(38) : _0x1d8e(39));
+              _0x63f0[_0x1d8e(33)] = _0x1d8e(40);
+              _0x63f0[_0x1d8e(30)][_0x1d8e(34)](_0x1d8e(20), !!_0x88c0._0xa);
+              continue;
+            case '3':
+              var _0x11b8 = _0x88c0._0xc === 1 ? _0x1d8e(44) : _0x1d8e(45);
+              var _0x22c9 = _0x88c0._0xa
+                ? _0x1d8e(42) + ' (' + _0x1d8e(48) + _0x7a55(_0x8f41, 12) + _0x1d8e(49) + ')'
+                : _0x1d8e(41);
+              _0x28e7[_0x1d8e(33)] =
+                _0x88c0._0xe[_0x88c0._0xb] + _0x1d8e(47) + _0x88c0._0xc + ' ' + _0x11b8 + _0x1d8e(47) + _0x22c9;
+              continue;
+            case '4':
+              _0x9a52 = _0x4b0d(_0x88c0._0xb);
+              _0x8f41 = _0x7a55(_0x9a52, _0x88c0._0xc);
+              continue;
+          }
+          break;
+        }
+      }
+
+      var _0x33da = function (_0x44eb, _0x55fc) {
+        return function () {
+          var _0x660d = [
+            function () { _0x88c0._0xa = _0x88c0._0xa ? 0 : 1; _0x5c1e(); },
+            function () { if (_0x88c0._0xc > 1) { _0x88c0._0xc -= 1; _0x5c1e(); } },
+            function () { if (_0x88c0._0xc < 50) { _0x88c0._0xc += 1; _0x5c1e(); } },
+            function () { _0x88c0._0xb = _0x55fc; _0x5c1e(); }
+          ];
+          _0x660d[_0x44eb]();
+        };
+      };
+
+      var _0x771e = (0, eval)('(function(_t,_m,_ev,_fn){_t[_m](_ev,_fn);})');
+      var _0x882f = function (_0x9930, _0xaa41) {
+        _0x771e(_0x9930, _0x1d8e(26), _0x1d8e(24), _0xaa41);
+      };
+
+      _0x882f(_0x41d2, _0x33da(0));
+      _0x882f(_0x74a3, _0x33da(1));
+      _0x882f(_0x85b4, _0x33da(2));
+      _0x39f8[_0x1d8e(37)](function (_0xbb52) {
+        _0x882f(_0xbb52, _0x33da(3, _0xbb52[_0x1d8e(32)](_0x1d8e(12))));
+      });
+
+      _0x5c1e();
+    })();
+  </script>
+</body>
+</html>

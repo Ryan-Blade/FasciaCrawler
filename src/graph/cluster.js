@@ -46,8 +46,11 @@ function parseArgs(argv) {
 
 function summarizeClusterRoots(members, nodeMap) {
   const memberIds = new Set(members.map((m) => m.id));
+  const sizeCache = new Map();
+  const depthCache = new Map();
 
   const subtreeSize = (rootId) => {
+    if (sizeCache.has(rootId)) return sizeCache.get(rootId);
     let count = 0;
     const stack = [rootId];
     const seen = new Set();
@@ -58,27 +61,79 @@ function summarizeClusterRoots(members, nodeMap) {
       count += 1;
       const node = nodeMap.get(id);
       if (node && Array.isArray(node.childrenIds)) {
-        for (const childId of node.childrenIds) {
+        for (let i = 0; i < node.childrenIds.length; i += 1) {
+          const childId = node.childrenIds[i];
           if (memberIds.has(childId)) stack.push(childId);
         }
       }
     }
+    sizeCache.set(rootId, count);
     return count;
   };
 
   const depth = (node) => {
+    if (depthCache.has(node.id)) return depthCache.get(node.id);
     let d = 0;
     let cursor = node;
-    while (cursor && cursor.parentId && nodeMap.has(cursor.parentId)) {
+    const visited = new Set();
+    while (cursor && cursor.parentId && nodeMap.has(cursor.parentId) && !visited.has(cursor.id)) {
+      visited.add(cursor.id);
       d += 1;
       cursor = nodeMap.get(cursor.parentId);
     }
+    depthCache.set(node.id, d);
     return d;
   };
 
   const roots = members.filter((m) => !m.parentId || !memberIds.has(m.parentId));
   roots.sort((a, b) => subtreeSize(b.id) - subtreeSize(a.id) || depth(a) - depth(b));
   return roots.map((r) => formatNodeLabel(r));
+}
+
+function compactNodeForOutput(node, clusterId, isLarge) {
+  const out = {
+    id: node.id,
+    role: node.role,
+    label: node.label,
+    path: node.path,
+    parentId: node.parentId,
+    childrenIds: Array.isArray(node.childrenIds) ? node.childrenIds : [],
+    bounds: node.bounds,
+    isVisible: node.isVisible,
+    signals: {
+      tokens: Array.isArray(node.signals?.tokens) ? node.signals.tokens : [],
+      events: Array.isArray(node.signals?.events) ? node.signals.events : [],
+      stateKeys: Array.isArray(node.signals?.stateKeys) ? node.signals.stateKeys : []
+    },
+    clusterId
+  };
+
+  if (typeof node.text === 'string' && node.text.length > 0) {
+    out.text = isLarge && node.text.length > 120 ? `${node.text.slice(0, 117)}...` : node.text;
+  }
+
+  if (node.platformRaw && typeof node.platformRaw === 'object') {
+    const raw = {};
+    if (node.platformRaw.tag) raw.tag = node.platformRaw.tag;
+    if (node.platformRaw.attributes && typeof node.platformRaw.attributes === 'object') {
+      const attrs = {};
+      for (const [k, v] of Object.entries(node.platformRaw.attributes)) {
+        if (v === '' || v === null || v === undefined) continue;
+        attrs[k] = isLarge && typeof v === 'string' && v.length > 140 ? `${v.slice(0, 137)}...` : v;
+      }
+      if (Object.keys(attrs).length > 0) raw.attributes = attrs;
+    }
+    if (node.platformRaw.computedStyle && typeof node.platformRaw.computedStyle === 'object') {
+      const style = {};
+      for (const [k, v] of Object.entries(node.platformRaw.computedStyle)) {
+        if (v !== '' && v !== null && v !== undefined) style[k] = v;
+      }
+      if (Object.keys(style).length > 0) raw.computedStyle = style;
+    }
+    if (Object.keys(raw).length > 0) out.platformRaw = raw;
+  }
+
+  return out;
 }
 
 function computeCommunityModularity(edges, communities, resolution) {
@@ -111,6 +166,7 @@ function computeCommunityModularity(edges, communities, resolution) {
 }
 
 async function run() {
+  const t0 = performance.now();
   const { inputPath: rawInput, resolution } = parseArgs(process.argv.slice(2));
   const inputPath = path.resolve(process.cwd(), rawInput);
   const outputPath = path.resolve(process.cwd(), OUTPUT_PATH);
@@ -148,11 +204,12 @@ async function run() {
     details.resolution
   );
 
-  // Preserve original topology.nodes order and fields, adding finite integer clusterId
-  const outputNodes = (Array.isArray(topology.nodes) ? topology.nodes : []).map((node) => ({
-    ...node,
-    clusterId: clusterIdByNodeId.get(node.id) ?? -1
-  }));
+  // Strip verbose empty fields; compact JSON when nodes.length > 1000
+  const rawNodes = Array.isArray(topology.nodes) ? topology.nodes : [];
+  const isLargeOutput = rawNodes.length > 1000;
+  const outputNodes = rawNodes.map((node) =>
+    compactNodeForOutput(node, clusterIdByNodeId.get(node.id) ?? -1, isLargeOutput)
+  );
 
   const clusters = [...communityBuckets.entries()]
     .map(([communityId, members]) => {
@@ -172,15 +229,29 @@ async function run() {
     })
     .sort((a, b) => b.nodeCount - a.nodeCount || a.id - b.id);
 
-  const clusteredEdges = edges.map((edge) => ({
-    ...edge,
-    sourceClusterId: clusterIdByNodeId.get(edge.source) ?? -1,
-    targetClusterId: clusterIdByNodeId.get(edge.target) ?? -1,
-    crossCluster:
-      (clusterIdByNodeId.get(edge.source) ?? -1) !== (clusterIdByNodeId.get(edge.target) ?? -1)
-  }));
+  let crossClusterEdges = 0;
+  const clusteredEdges = edges.map((edge) => {
+    const sourceClusterId = clusterIdByNodeId.get(edge.source) ?? -1;
+    const targetClusterId = clusterIdByNodeId.get(edge.target) ?? -1;
+    const crossCluster = sourceClusterId !== targetClusterId;
+    if (crossCluster) crossClusterEdges += 1;
+    return {
+      id: edge.id,
+      source: edge.source,
+      target: edge.target,
+      type: edge.type,
+      weight: edge.weight,
+      confidence: edge.confidence,
+      evidence:
+        isLargeOutput && Array.isArray(edge.evidence) && edge.evidence.length > 2
+          ? edge.evidence.slice(0, 2)
+          : edge.evidence,
+      sourceClusterId,
+      targetClusterId,
+      crossCluster
+    };
+  });
 
-  const crossClusterEdges = clusteredEdges.filter((e) => e.crossCluster).length;
   const modularity = round4(details.modularity);
 
   const output = {
@@ -204,11 +275,14 @@ async function run() {
         candidatePairs: stats.candidatePairs,
         prunedPercent: stats.prunedPercent,
         maxTreeDistance: stats.maxTreeDistance,
-        spatialRadius: stats.spatialRadius,
+        spatialCellSizePx: stats.spatialCellSizePx,
+        spatialMaxChecksPerNode: stats.spatialMaxChecksPerNode,
+        maxTokenFrequencyAbsolute: stats.maxTokenFrequencyAbsolute,
         maxTokenFrequencyRatio: stats.maxTokenFrequencyRatio,
+        maxTokenNeighborsPerNode: stats.maxTokenNeighborsPerNode,
         maxWeakEdgesPerNode: stats.maxWeakEdgesPerNode,
         cappedWeakEdges: stats.cappedWeakEdges,
-        ignoredTokens: stats.ignoredTokens
+        ignoredTokens: stats.ignoredTokens.slice(0, 100)
       },
       edgeCountsByType: stats.edgeCountsByType
     },
@@ -218,29 +292,34 @@ async function run() {
   };
 
   await mkdir(path.dirname(outputPath), { recursive: true });
-  await writeFile(outputPath, JSON.stringify(output, null, 2), 'utf8');
+  const serialized = isLargeOutput ? JSON.stringify(output) : JSON.stringify(output, null, 2);
+  await writeFile(outputPath, serialized, 'utf8');
 
+  const elapsedMs = Math.round(performance.now() - t0);
+  const rssMB = Math.round((process.memoryUsage().rss / (1024 * 1024)) * 10) / 10;
   const ew = stats.effectiveWeights;
-  console.log(`Clustered ${path.relative(process.cwd(), inputPath) || inputPath} -> ${path.relative(process.cwd(), outputPath)}`);
-  console.log(
+  console.error(`Clustered ${path.relative(process.cwd(), inputPath) || inputPath} -> ${path.relative(process.cwd(), outputPath)} (${isLargeOutput ? 'compact' : 'pretty'} JSON, ${elapsedMs}ms, ${rssMB} MB RSS)`);
+  console.error(
     `Effective weights: w1=${ew.w1}, w2=${ew.w2}, w3=${ew.w3}, w4=${ew.w4}, w5=${ew.w5}`
   );
-  console.log(
-    `Pre-filter: ${stats.candidatePairs}/${stats.totalPossiblePairs} pairs (${stats.prunedPercent}% pruned) | Capped weak edges: ${stats.cappedWeakEdges} | Ignored common tokens (>20%): ${stats.ignoredTokens.length} | Edges: ${stats.edgeCount}`
+  console.error(
+    `Pre-filter: ${stats.candidatePairs}/${stats.totalPossiblePairs} pairs (${stats.prunedPercent}% pruned) | Capped weak edges: ${stats.cappedWeakEdges} | Ignored common tokens (>40 or >5%): ${stats.ignoredTokens.length} | Edges: ${stats.edgeCount}`
   );
   if (stats.ignoredTokens.length > 0) {
-    console.log(`Ignored tokens: ${stats.ignoredTokens.join(', ')}`);
+    const preview = stats.ignoredTokens.slice(0, 20).join(', ');
+    const more = stats.ignoredTokens.length > 20 ? ` (+${stats.ignoredTokens.length - 20} more)` : '';
+    console.error(`Ignored tokens: ${preview}${more}`);
   }
-  console.log(
+  console.error(
     `Edge types: hierarchy=${stats.edgeCountsByType.hierarchy}, tokenShare=${stats.edgeCountsByType.tokenShare}, eventBinding=${stats.edgeCountsByType.eventBinding}, dataBinding=${stats.edgeCountsByType.dataBinding}, spatialNear=${stats.edgeCountsByType.spatialNear}`
   );
-  console.log(
+  console.error(
     `Louvain modularity: ${modularity} | Communities: ${details.count} | Intra-cluster edges: ${output.meta.intraClusterEdges} | Cross-cluster edges: ${crossClusterEdges}`
   );
-  console.log('');
+  console.error('');
 
   for (const cluster of clusters) {
-    console.log(
+    console.error(
       `Cluster ${cluster.id} "${cluster.name}" (${cluster.nodeCount} nodes, color=${cluster.color}, modularity=${cluster.modularity})`
     );
   }

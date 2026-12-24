@@ -25,6 +25,9 @@ const VOID_TAGS = new Set([
 ]);
 
 const GENERIC_SKIP_SELECTORS = new Set(['*', ':root', 'html', 'body']);
+const FORM_CONTROL_TAGS = new Set(['button', 'input', 'select', 'textarea']);
+const VAR_REF_RE = /var\(\s*(--[A-Za-z0-9_-]+)/g;
+const CUSTOM_PROP_DECL_RE = /(--[A-Za-z0-9_-]+)\s*:\s*([^;]+)/g;
 
 export function parseClusterId(raw) {
   if (raw === undefined || raw === null) return null;
@@ -119,19 +122,50 @@ function renderHtmlSubtree(node, clusterNodeMap, depth = 0) {
   return lines.join('\n');
 }
 
-function buildStructureLayer(clusterNodes, clusterNodeMap) {
-  const clusterIds = new Set(clusterNodes.map((n) => n.id));
-  const roots = clusterNodes.filter((n) => !n.parentId || !clusterIds.has(n.parentId));
-  const effectiveRoots = roots.length > 0 ? roots : clusterNodes.slice(0, 1);
+function promoteEnclosingForms(clusterNodes, allNodeMap) {
+  const includedIds = new Set(clusterNodes.map((n) => n.id));
+  for (const node of clusterNodes) {
+    if (!FORM_CONTROL_TAGS.has(getNodeTag(node))) continue;
+    const chain = [];
+    let cursor = node.parentId ? allNodeMap.get(node.parentId) : null;
+    while (cursor) {
+      chain.push(cursor);
+      if (getNodeTag(cursor) === 'form') {
+        if (!includedIds.has(cursor.id)) {
+          for (const anc of chain) includedIds.add(anc.id);
+        }
+        break;
+      }
+      cursor = cursor.parentId ? allNodeMap.get(cursor.parentId) : null;
+    }
+  }
+  return includedIds;
+}
+
+function buildStructureLayer(clusterNodes, clusterNodeMap, allNodeMap = clusterNodeMap) {
+  const includedIds = promoteEnclosingForms(clusterNodes, allNodeMap);
+  const includedNodeMap = new Map();
+  const includedNodes = [];
+  for (const id of includedIds) {
+    const node = allNodeMap.get(id);
+    if (node) {
+      includedNodeMap.set(id, node);
+      includedNodes.push(node);
+    }
+  }
+
+  const roots = includedNodes.filter((n) => !n.parentId || !includedIds.has(n.parentId));
+  const effectiveRoots = roots.length > 0 ? roots : includedNodes.slice(0, 1);
 
   const html = effectiveRoots
-    .map((root) => renderHtmlSubtree(root, clusterNodeMap, 0))
+    .map((root) => renderHtmlSubtree(root, includedNodeMap, 0))
     .join('\n');
 
-  const items = clusterNodes.map((node) => {
+  const items = includedNodes.map((node) => {
     const tag = getNodeTag(node);
     const attrs = getNodeAttributes(node);
     const hasPlatformRaw = Boolean(node.platformRaw && typeof node.platformRaw.tag === 'string');
+    const isPromotedFormWrapper = !clusterNodeMap.has(node.id);
     const attrStr = Object.entries(attrs)
       .map(([k, v]) => (v === '' ? ` ${k}` : ` ${k}="${escapeAttr(v)}"`))
       .join('');
@@ -146,13 +180,13 @@ function buildStructureLayer(clusterNodes, clusterNodeMap) {
       path: node.path,
       tag,
       html: preview,
-      confidence: hasPlatformRaw ? 'static' : 'inferred'
+      confidence: hasPlatformRaw && !isPromotedFormWrapper ? 'static' : 'inferred'
     };
   });
 
   return {
     rootIds: effectiveRoots.map((r) => r.id),
-    nodeCount: clusterNodes.length,
+    nodeCount: includedNodes.length,
     html,
     items
   };
@@ -293,7 +327,63 @@ function matchSelectorAgainstCluster(selector, tagSet, idSet, tokenSet) {
   };
 }
 
-function buildStyleLayer(clusterNodes, styles) {
+function collectDynamicClassesFromJs(js) {
+  const classes = new Set();
+  if (!js || !js.trim()) return classes;
+
+  const addRaw = (raw) => {
+    if (typeof raw !== 'string') return;
+    for (const cls of raw.split(/\s+/)) {
+      const cleaned = cls.trim();
+      if (cleaned && /^[A-Za-z_-][A-Za-z0-9_-]*$/.test(cleaned)) {
+        classes.add(cleaned);
+      }
+    }
+  };
+
+  let ast;
+  try {
+    ast = parseScriptAst(js);
+  } catch {
+    return classes;
+  }
+
+  walk.simple(ast, {
+    AssignmentExpression(node) {
+      if (
+        node.left.type === 'MemberExpression' &&
+        !node.left.computed &&
+        node.left.property.name === 'className'
+      ) {
+        if (node.right.type === 'Literal' && typeof node.right.value === 'string') {
+          addRaw(node.right.value);
+        } else if (node.right.type === 'TemplateLiteral') {
+          for (const q of node.right.quasis) addRaw(q.value.cooked);
+        }
+      }
+    },
+    CallExpression(node) {
+      if (node.callee.type !== 'MemberExpression' || node.callee.computed) return;
+      const prop = node.callee.property.name;
+      if (
+        ['add', 'remove', 'toggle', 'replace'].includes(prop) &&
+        node.callee.object.type === 'MemberExpression' &&
+        !node.callee.object.computed &&
+        node.callee.object.property.name === 'classList'
+      ) {
+        for (const arg of node.arguments) {
+          if (arg.type === 'Literal' && typeof arg.value === 'string') {
+            addRaw(arg.value);
+          }
+        }
+      }
+    }
+  });
+
+  return classes;
+}
+
+function buildStyleLayer(clusterNodes, styles, dynamicClasses = new Set()) {
   const tagSet = new Set();
   const idSet = new Set();
   const tokenSet = new Set();
@@ -308,9 +398,32 @@ function buildStyleLayer(clusterNodes, styles) {
       }
     }
   }
+  const matchTokenSet = new Set([...tokenSet, ...dynamicClasses]);
 
   const seenCss = new Set();
   const items = [];
+  const customPropDefs = new Map();
+  const referencedVars = new Set();
+
+  const collectCustomProps = (text) => {
+    if (!text) return;
+    let m;
+    CUSTOM_PROP_DECL_RE.lastIndex = 0;
+    while ((m = CUSTOM_PROP_DECL_RE.exec(text)) !== null) {
+      const prop = m[1].trim();
+      const val = m[2].trim();
+      if (!customPropDefs.has(prop)) customPropDefs.set(prop, val);
+    }
+  };
+
+  const collectVarRefs = (text) => {
+    if (!text) return;
+    let m;
+    VAR_REF_RE.lastIndex = 0;
+    while ((m = VAR_REF_RE.exec(text)) !== null) {
+      referencedVars.add(m[1]);
+    }
+  };
 
   for (const sheet of Array.isArray(styles) ? styles : []) {
     const rawRules =
@@ -330,13 +443,18 @@ function buildStyleLayer(clusterNodes, styles) {
 
     for (const rule of expandedRules) {
       if (!rule.selectorText) continue;
+      if (/^\s*:root\s*$/.test(rule.selectorText)) {
+        collectCustomProps(rule.cssText);
+        continue;
+      }
+
       const selectors = splitSelectorList(rule.selectorText);
       const allMatches = new Set();
       let hasStatic = false;
       let matched = false;
 
       for (const sel of selectors) {
-        const res = matchSelectorAgainstCluster(sel, tagSet, idSet, tokenSet);
+        const res = matchSelectorAgainstCluster(sel, tagSet, idSet, matchTokenSet);
         if (!res) continue;
         matched = true;
         if (res.confidence === 'static' && !rule.atRule) hasStatic = true;
@@ -347,6 +465,7 @@ function buildStyleLayer(clusterNodes, styles) {
       const normalizedKey = rule.cssText.replace(/\s+/g, ' ').trim();
       if (seenCss.has(normalizedKey)) continue;
       seenCss.add(normalizedKey);
+      collectVarRefs(rule.cssText);
 
       items.push({
         selector: rule.selectorText,
@@ -357,6 +476,35 @@ function buildStyleLayer(clusterNodes, styles) {
         confidence: hasStatic ? 'static' : 'inferred'
       });
     }
+  }
+
+  // Prepend :root with transitively referenced custom properties so sandbox cards style cleanly
+  const resolvedVars = [];
+  const varQueue = [...referencedVars];
+  const varSeen = new Set();
+  while (varQueue.length > 0) {
+    const prop = varQueue.shift();
+    if (varSeen.has(prop)) continue;
+    varSeen.add(prop);
+    if (!customPropDefs.has(prop)) continue;
+    const val = customPropDefs.get(prop);
+    resolvedVars.push(`  ${prop}: ${val};`);
+    let m;
+    VAR_REF_RE.lastIndex = 0;
+    while ((m = VAR_REF_RE.exec(val)) !== null) {
+      if (!varSeen.has(m[1])) varQueue.push(m[1]);
+    }
+  }
+
+  if (resolvedVars.length > 0) {
+    items.unshift({
+      selector: ':root',
+      cssText: `:root {\n${resolvedVars.join('\n')}\n}`,
+      matchedBy: [':root'],
+      origin: 'inline',
+      sourceLabel: 'custom-properties',
+      confidence: 'static'
+    });
   }
 
   return {
@@ -374,15 +522,239 @@ function parseScriptAst(code) {
   }
 }
 
-function extractSelectorString(callNode) {
+function extractDomLookupInfo(callNode) {
   if (!callNode || callNode.type !== 'CallExpression') return null;
   if (callNode.callee.type !== 'MemberExpression' || callNode.callee.computed) return null;
   const method = callNode.callee.property.name;
   const arg = callNode.arguments[0];
   if (!arg || arg.type !== 'Literal' || typeof arg.value !== 'string') return null;
-  if (method === 'getElementById') return `#${arg.value}`;
-  if (method === 'querySelector' || method === 'querySelectorAll') return arg.value;
+  if (method === 'getElementById') {
+    return { method, selector: `#${arg.value}`, isSingle: true };
+  }
+  if (method === 'querySelector') {
+    return { method, selector: arg.value, isSingle: true };
+  }
+  if (method === 'querySelectorAll') {
+    return { method, selector: arg.value, isSingle: false };
+  }
   return null;
+}
+
+function collectPatternNames(pattern, out) {
+  if (!pattern) return;
+  if (pattern.type === 'Identifier') {
+    out.add(pattern.name);
+  } else if (pattern.type === 'AssignmentPattern') {
+    collectPatternNames(pattern.left, out);
+  } else if (pattern.type === 'RestElement') {
+    collectPatternNames(pattern.argument, out);
+  } else if (pattern.type === 'ArrayPattern') {
+    for (const el of pattern.elements) collectPatternNames(el, out);
+  } else if (pattern.type === 'ObjectPattern') {
+    for (const prop of pattern.properties) {
+      if (prop.type === 'RestElement') collectPatternNames(prop.argument, out);
+      else collectPatternNames(prop.value, out);
+    }
+  }
+}
+
+function collectHoistedVars(node, out) {
+  if (!node || typeof node !== 'object') return;
+  if (
+    node.type === 'FunctionDeclaration' ||
+    node.type === 'FunctionExpression' ||
+    node.type === 'ArrowFunctionExpression'
+  ) {
+    return;
+  }
+  if (node.type === 'VariableDeclaration' && node.kind === 'var') {
+    for (const decl of node.declarations) collectPatternNames(decl.id, out);
+    return;
+  }
+  for (const [k, v] of Object.entries(node)) {
+    if (k === 'loc' || k === 'range') continue;
+    if (Array.isArray(v)) {
+      for (const item of v) collectHoistedVars(item, out);
+    } else if (v && typeof v === 'object' && typeof v.type === 'string') {
+      collectHoistedVars(v, out);
+    }
+  }
+}
+
+/**
+ * Scope-aware free-identifier collector using acorn-walk.
+ * Returns every identifier referenced inside `stmt` that is not bound locally within `stmt`
+ * (or, for top-level declarations, excluding its own declared name unless self-referenced).
+ */
+function collectFreeIdentifiers(rootNode) {
+  const freeRefs = new Set();
+
+  const isBound = (name, scopes) => {
+    for (let i = scopes.length - 1; i >= 0; i -= 1) {
+      if (scopes[i].has(name)) return true;
+    }
+    return false;
+  };
+
+  const addRef = (name, scopes) => {
+    if (name && !isBound(name, scopes)) {
+      freeRefs.add(name);
+    }
+  };
+
+  const visitFn = (node, scopes, c) => {
+    const fnScope = new Set();
+    if (node.type === 'FunctionExpression' && node.id?.name) {
+      fnScope.add(node.id.name);
+    }
+    for (const param of node.params || []) {
+      collectPatternNames(param, fnScope);
+    }
+    if (node.body && node.body.type === 'BlockStatement') {
+      collectHoistedVars(node.body, fnScope);
+      for (const inner of node.body.body) {
+        if (inner.type === 'FunctionDeclaration' && inner.id?.name) {
+          fnScope.add(inner.id.name);
+        }
+      }
+    }
+    const nextScopes = [...scopes, fnScope];
+    for (const param of node.params || []) {
+      visitDefaultExprs(param, nextScopes, c);
+    }
+    if (node.body) c(node.body, nextScopes);
+  };
+
+  const visitDefaultExprs = (pattern, scopes, c) => {
+    if (!pattern) return;
+    if (pattern.type === 'AssignmentPattern') {
+      visitDefaultExprs(pattern.left, scopes, c);
+      c(pattern.right, scopes);
+    } else if (pattern.type === 'RestElement') {
+      visitDefaultExprs(pattern.argument, scopes, c);
+    } else if (pattern.type === 'ArrayPattern') {
+      for (const el of pattern.elements) visitDefaultExprs(el, scopes, c);
+    } else if (pattern.type === 'ObjectPattern') {
+      for (const prop of pattern.properties) {
+        if (prop.type === 'RestElement') {
+          visitDefaultExprs(prop.argument, scopes, c);
+        } else {
+          if (prop.computed) c(prop.key, scopes);
+          visitDefaultExprs(prop.value, scopes, c);
+        }
+      }
+    }
+  };
+
+  const visitors = {
+    Identifier(node, scopes) {
+      addRef(node.name, scopes);
+    },
+    MemberExpression(node, scopes, c) {
+      c(node.object, scopes);
+      if (node.computed) c(node.property, scopes);
+    },
+    Property(node, scopes, c) {
+      if (node.computed) c(node.key, scopes);
+      c(node.value, scopes);
+    },
+    VariableDeclaration(node, scopes, c) {
+      for (const decl of node.declarations) {
+        visitDefaultExprs(decl.id, scopes, c);
+        if (decl.init) c(decl.init, scopes);
+      }
+    },
+    FunctionDeclaration(node, scopes, c) {
+      visitFn(node, scopes, c);
+    },
+    FunctionExpression(node, scopes, c) {
+      visitFn(node, scopes, c);
+    },
+    ArrowFunctionExpression(node, scopes, c) {
+      visitFn(node, scopes, c);
+    },
+    ClassDeclaration(node, scopes, c) {
+      if (node.superClass) c(node.superClass, scopes);
+      c(node.body, scopes);
+    },
+    ClassExpression(node, scopes, c) {
+      if (node.superClass) c(node.superClass, scopes);
+      const clsScope = node.id?.name ? new Set([node.id.name]) : new Set();
+      const nextScopes = [...scopes, clsScope];
+      c(node.body, nextScopes);
+    },
+    MethodDefinition(node, scopes, c) {
+      if (node.computed) c(node.key, scopes);
+      c(node.value, scopes);
+    },
+    BlockStatement(node, scopes, c) {
+      const blockScope = new Set();
+      for (const stmt of node.body || []) {
+        if (stmt.type === 'VariableDeclaration' && stmt.kind !== 'var') {
+          for (const decl of stmt.declarations) collectPatternNames(decl.id, blockScope);
+        } else if (stmt.type === 'FunctionDeclaration' && stmt.id?.name) {
+          blockScope.add(stmt.id.name);
+        } else if (stmt.type === 'ClassDeclaration' && stmt.id?.name) {
+          blockScope.add(stmt.id.name);
+        }
+      }
+      const nextScopes = blockScope.size > 0 ? [...scopes, blockScope] : scopes;
+      for (const stmt of node.body || []) c(stmt, nextScopes);
+    },
+    ForStatement(node, scopes, c) {
+      const loopScope = new Set();
+      if (node.init?.type === 'VariableDeclaration' && node.init.kind !== 'var') {
+        for (const decl of node.init.declarations) collectPatternNames(decl.id, loopScope);
+      }
+      const nextScopes = loopScope.size > 0 ? [...scopes, loopScope] : scopes;
+      if (node.init) c(node.init, nextScopes);
+      if (node.test) c(node.test, nextScopes);
+      if (node.update) c(node.update, nextScopes);
+      c(node.body, nextScopes);
+    },
+    ForInStatement(node, scopes, c) {
+      const loopScope = new Set();
+      if (node.left?.type === 'VariableDeclaration' && node.left.kind !== 'var') {
+        for (const decl of node.left.declarations) collectPatternNames(decl.id, loopScope);
+      }
+      const nextScopes = loopScope.size > 0 ? [...scopes, loopScope] : scopes;
+      c(node.left, nextScopes);
+      c(node.right, nextScopes);
+      c(node.body, nextScopes);
+    },
+    ForOfStatement(node, scopes, c) {
+      const loopScope = new Set();
+      if (node.left?.type === 'VariableDeclaration' && node.left.kind !== 'var') {
+        for (const decl of node.left.declarations) collectPatternNames(decl.id, loopScope);
+      }
+      const nextScopes = loopScope.size > 0 ? [...scopes, loopScope] : scopes;
+      c(node.left, nextScopes);
+      c(node.right, nextScopes);
+      c(node.body, nextScopes);
+    },
+    CatchClause(node, scopes, c) {
+      const catchScope = new Set();
+      if (node.param) collectPatternNames(node.param, catchScope);
+      const nextScopes = catchScope.size > 0 ? [...scopes, catchScope] : scopes;
+      if (node.param) visitDefaultExprs(node.param, nextScopes, c);
+      c(node.body, nextScopes);
+    },
+    LabeledStatement(node, scopes, c) {
+      c(node.body, scopes);
+    },
+    BreakStatement() {},
+    ContinueStatement() {},
+    UpdateExpression(node, scopes, c) {
+      c(node.argument, scopes);
+    },
+    AssignmentExpression(node, scopes, c) {
+      c(node.left, scopes);
+      c(node.right, scopes);
+    }
+  };
+
+  walk.recursive(rootNode, [], visitors);
+  return freeRefs;
 }
 
 function selectorMatchesCluster(selector, idSet, tokenSet) {
@@ -395,6 +767,116 @@ function selectorMatchesCluster(selector, idSet, tokenSet) {
     if (tokenSet.has(m[1])) matches.push(`.${m[1]}`);
   }
   return matches;
+}
+
+/**
+ * Adds minimal null guards for:
+ *  - cross-cluster single-element DOM bindings referenced in statements
+ *  - `.closest(...)` variables immediately dereferenced inside callbacks
+ */
+function guardDomReferencesInStatement(stmt, code, singleDomVars, crossClusterDomVars, isListenerStmt, isDocumentListener) {
+  const baseOffset = stmt.start;
+  let slice = code.slice(stmt.start, stmt.end);
+  const replacements = [];
+
+  const referencesCrossVar = (node) => {
+    let hit = null;
+    walk.simple(node, {
+      MemberExpression(me) {
+        if (!hit && me.object.type === 'Identifier' && crossClusterDomVars.has(me.object.name)) {
+          hit = me.object.name;
+        }
+      }
+    });
+    return hit;
+  };
+
+  // Guard member writes/calls inside nested block statements for cross-cluster nullable DOM refs
+  // and guard `const x = el.closest(...)` with `if (!x) return;`
+  walk.ancestor(stmt, {
+    BlockStatement(blockNode, ancestors) {
+      // Skip guarding top-level statements that we handle explicitly below
+      void ancestors;
+      const body = blockNode.body || [];
+      for (const inner of body) {
+        if (inner.type === 'VariableDeclaration' && inner.declarations.length === 1) {
+          const decl = inner.declarations[0];
+          if (
+            decl.id.type === 'Identifier' &&
+            decl.init?.type === 'CallExpression' &&
+            decl.init.callee.type === 'MemberExpression' &&
+            !decl.init.callee.computed &&
+            decl.init.callee.property.name === 'closest'
+          ) {
+            replacements.push({
+              start: inner.end - baseOffset,
+              end: inner.end - baseOffset,
+              text: ` if (!${decl.id.name}) return;`,
+              kind: 'insert'
+            });
+          }
+          continue;
+        }
+        if (inner.type === 'ExpressionStatement') {
+          const crossVar = referencesCrossVar(inner.expression);
+          if (crossVar) {
+            const innerSrc = code.slice(inner.start, inner.end);
+            replacements.push({
+              start: inner.start - baseOffset,
+              end: inner.end - baseOffset,
+              text: `if (${crossVar}) { ${innerSrc} }`,
+              kind: 'replace'
+            });
+          }
+        }
+      }
+    }
+  });
+
+  // Sort replacements safely (innermost first, skip any overlapping ranges)
+  replacements.sort((a, b) => b.start - a.start || b.end - a.end);
+  const applied = [];
+  for (const rep of replacements) {
+    const overlaps = applied.some(
+      (prev) => rep.start < prev.end && rep.end > prev.start
+    );
+    if (overlaps) continue;
+    slice = slice.slice(0, rep.start) + rep.text + slice.slice(rep.end);
+    applied.push(rep);
+  }
+
+  // Guard top-level direct `.addEventListener(...)` / member call on single-element DOM binding
+  if (stmt.type === 'ExpressionStatement' && stmt.expression.type === 'CallExpression') {
+    const expr = stmt.expression;
+    if (
+      expr.callee.type === 'MemberExpression' &&
+      !expr.callee.computed &&
+      expr.callee.object.type === 'Identifier'
+    ) {
+      const objName = expr.callee.object.name;
+      const shouldGuard =
+        (!isDocumentListener && isListenerStmt && singleDomVars.has(objName)) ||
+        crossClusterDomVars.has(objName);
+      if (shouldGuard) {
+        const indented = slice
+          .split('\n')
+          .map((line) => (line ? `  ${line}` : ''))
+          .join('\n');
+        slice = `if (${objName}) {\n${indented}\n}`;
+      }
+    }
+  } else if (stmt.type === 'ExpressionStatement' && stmt.expression.type === 'AssignmentExpression') {
+    const left = stmt.expression.left;
+    if (
+      left.type === 'MemberExpression' &&
+      left.object.type === 'Identifier' &&
+      crossClusterDomVars.has(left.object.name)
+    ) {
+      slice = `if (${left.object.name}) { ${slice} }`;
+    }
+  }
+
+  return slice;
 }
 
 function buildBehaviorAndData(clusterNodes, allEdges, scripts) {
@@ -415,7 +897,6 @@ function buildBehaviorAndData(clusterNodes, allEdges, scripts) {
     }
   }
 
-  // Event & data edges touching this cluster
   const eventEdges = allEdges.filter(
     (e) => e.type === 'eventBinding' && (clusterIds.has(e.source) || clusterIds.has(e.target))
   );
@@ -423,9 +904,7 @@ function buildBehaviorAndData(clusterNodes, allEdges, scripts) {
     (e) => e.type === 'dataBinding' && (clusterIds.has(e.source) || clusterIds.has(e.target))
   );
 
-  // Extract JS event handlers & referenced state initializers via Acorn
   const behaviorItems = [];
-  const seenBehaviorCode = new Set();
   const stateInitializers = new Map();
   const stateVarNames = new Set(stateKeySet);
 
@@ -441,177 +920,211 @@ function buildBehaviorAndData(clusterNodes, allEdges, scripts) {
       continue;
     }
 
-    const domVars = new Map(); // varName -> { selector, matches }
-    const fnDefs = new Map(); // fnName -> AST node
+    const body = ast.body || [];
+    if (body.length === 0) continue;
 
-    for (const stmt of ast.body) {
+    const metaList = body.map((stmt, idx) => {
+      const definedVars = new Set();
+      let isDeclarationStmt = false;
+      let isDomBinding = false;
+      let isSingleDomBinding = false;
+      let isFunctionDef = false;
+      let isListenerStmt = false;
+      let isDocumentListener = false;
+      let touchesClusterSelector = false;
+      const matches = new Set();
+
       if (stmt.type === 'FunctionDeclaration' && stmt.id?.name) {
-        fnDefs.set(stmt.id.name, stmt);
+        definedVars.add(stmt.id.name);
+        isDeclarationStmt = true;
+        isFunctionDef = true;
+      } else if (stmt.type === 'ClassDeclaration' && stmt.id?.name) {
+        definedVars.add(stmt.id.name);
+        isDeclarationStmt = true;
+      } else if (stmt.type === 'VariableDeclaration') {
+        isDeclarationStmt = true;
+        for (const decl of stmt.declarations) {
+          collectPatternNames(decl.id, definedVars);
+          if (decl.id.type === 'Identifier' && decl.init) {
+            const lookup = extractDomLookupInfo(decl.init);
+            if (lookup) {
+              isDomBinding = true;
+              if (lookup.isSingle) isSingleDomBinding = true;
+              const hit = selectorMatchesCluster(lookup.selector, idSet, tokenSet);
+              if (hit.length > 0) {
+                touchesClusterSelector = true;
+                for (const h of hit) matches.add(h);
+              }
+            } else if (
+              decl.init.type === 'FunctionExpression' ||
+              decl.init.type === 'ArrowFunctionExpression'
+            ) {
+              isFunctionDef = true;
+            } else if (stateVarNames.has(decl.id.name)) {
+              stateInitializers.set(decl.id.name, {
+                code: code.slice(decl.start, decl.end),
+                sourceLabel
+              });
+            }
+          }
+        }
+      }
+
+      const freeRefs = collectFreeIdentifiers(stmt);
+      for (const name of definedVars) freeRefs.delete(name);
+
+      walk.simple(stmt, {
+        CallExpression(node) {
+          const lookup = extractDomLookupInfo(node);
+          if (lookup) {
+            const hit = selectorMatchesCluster(lookup.selector, idSet, tokenSet);
+            if (hit.length > 0) {
+              touchesClusterSelector = true;
+              for (const h of hit) matches.add(h);
+            }
+          }
+          if (
+            node.callee.type === 'MemberExpression' &&
+            !node.callee.computed &&
+            node.callee.property.name === 'addEventListener'
+          ) {
+            isListenerStmt = true;
+            if (
+              node.callee.object.type === 'Identifier' &&
+              (node.callee.object.name === 'document' || node.callee.object.name === 'window')
+            ) {
+              isDocumentListener = true;
+            }
+          }
+        }
+      });
+
+      return {
+        idx,
+        stmt,
+        definedVars,
+        freeRefs,
+        isDeclarationStmt,
+        isDomBinding,
+        isSingleDomBinding,
+        isFunctionDef,
+        isListenerStmt,
+        isDocumentListener,
+        touchesClusterSelector,
+        matches: [...matches]
+      };
+    });
+
+    const defIndex = new Map();
+    for (const m of metaList) {
+      for (const v of m.definedVars) defIndex.set(v, m.idx);
+    }
+
+    // Seed selection with cluster DOM bindings and listeners directly targeting the cluster
+    const selected = new Set();
+    const directMatched = new Set();
+    const clusterDomVars = new Set();
+    const singleDomVars = new Set();
+    const crossClusterDomVars = new Set();
+
+    for (const m of metaList) {
+      if (m.isSingleDomBinding) {
+        for (const v of m.definedVars) singleDomVars.add(v);
+      }
+      if (m.isDomBinding && m.touchesClusterSelector) {
+        selected.add(m.idx);
+        directMatched.add(m.idx);
+        for (const v of m.definedVars) clusterDomVars.add(v);
+      }
+    }
+
+    for (const m of metaList) {
+      if (!m.isListenerStmt) continue;
+      if (m.touchesClusterSelector) {
+        selected.add(m.idx);
+        directMatched.add(m.idx);
         continue;
       }
-      if (stmt.type !== 'VariableDeclaration') continue;
-      for (const decl of stmt.declarations) {
-        if (decl.id.type !== 'Identifier' || !decl.init) continue;
-        const name = decl.id.name;
-
-        const sel = extractSelectorString(decl.init);
-        if (sel) {
-          const matches = selectorMatchesCluster(sel, idSet, tokenSet);
-          if (matches.length > 0) {
-            domVars.set(name, { selector: sel, matches });
-          }
-          continue;
-        }
-
-        if (
-          decl.init.type === 'FunctionExpression' ||
-          decl.init.type === 'ArrowFunctionExpression'
-        ) {
-          fnDefs.set(name, stmt);
-          continue;
-        }
-
-        if (stateVarNames.has(name)) {
-          stateInitializers.set(name, {
-            code: code.slice(decl.start, decl.end),
-            sourceLabel
-          });
+      for (const v of m.freeRefs) {
+        if (clusterDomVars.has(v)) {
+          selected.add(m.idx);
+          directMatched.add(m.idx);
+          break;
         }
       }
     }
 
-    const resolveBinding = (expr, localDomVars) => {
-      if (!expr) return null;
-      if (expr.type === 'Identifier') {
-        return localDomVars.get(expr.name) || domVars.get(expr.name) || null;
-      }
-      const sel = extractSelectorString(expr);
-      if (sel) {
-        const matches = selectorMatchesCluster(sel, idSet, tokenSet);
-        if (matches.length > 0) return { selector: sel, matches };
-      }
-      return null;
-    };
-
-    const usedFnNames = new Set();
-
-    walk.ancestor(ast, {
-      CallExpression(callNode, ancestors) {
-        if (
-          callNode.callee.type !== 'MemberExpression' ||
-          callNode.callee.computed ||
-          callNode.callee.property.name !== 'addEventListener'
-        ) {
-          return;
+    // Fixed-point transitive closure: pull in all referenced top-level VariableDeclaration,
+    // FunctionDeclaration, and ClassDeclaration nodes (plus document listeners touching kept state/fns)
+    let changed = true;
+    while (changed) {
+      changed = false;
+      const neededVars = new Set();
+      for (const idx of selected) {
+        for (const v of metaList[idx].freeRefs) {
+          neededVars.add(v);
         }
+      }
 
-        const eventArg = callNode.arguments[0];
-        const handlerArg = callNode.arguments[1];
-        if (!eventArg || eventArg.type !== 'Literal' || typeof eventArg.value !== 'string') return;
-        if (!handlerArg) return;
+      for (const v of neededVars) {
+        if (!defIndex.has(v)) continue;
+        const targetIdx = defIndex.get(v);
+        if (selected.has(targetIdx)) continue;
+        const target = metaList[targetIdx];
+        if (target.isDeclarationStmt) {
+          selected.add(targetIdx);
+          changed = true;
+        }
+      }
 
-        // Check enclosing .forEach callbacks for local DOM aliases
-        const localDomVars = new Map();
-        for (let i = 0; i < ancestors.length - 1; i += 1) {
-          const anc = ancestors[i];
-          if (
-            anc.type === 'CallExpression' &&
-            anc.callee.type === 'MemberExpression' &&
-            !anc.callee.computed &&
-            anc.callee.property.name === 'forEach'
-          ) {
-            const cb = anc.arguments[0];
-            if (
-              cb &&
-              (cb.type === 'FunctionExpression' || cb.type === 'ArrowFunctionExpression') &&
-              cb.params[0]?.type === 'Identifier'
-            ) {
-              const target = resolveBinding(anc.callee.object, localDomVars);
-              if (target) localDomVars.set(cb.params[0].name, target);
-            }
+      for (const m of metaList) {
+        if (selected.has(m.idx) || !m.isDocumentListener) continue;
+        for (const v of m.freeRefs) {
+          const defIdx = defIndex.get(v);
+          if (defIdx !== undefined && selected.has(defIdx)) {
+            selected.add(m.idx);
+            changed = true;
+            break;
           }
         }
-
-        const target = resolveBinding(callNode.callee.object, localDomVars);
-        const handlerSnippet = code.slice(callNode.start, callNode.end);
-
-        // Also match if handler body references any cluster DOM variable or selector
-        let bodyMatches = [];
-        let handlerName = 'inline';
-        if (handlerArg.type === 'Identifier') {
-          handlerName = handlerArg.name;
-          const fnNode = fnDefs.get(handlerName);
-          if (fnNode) {
-            const fnText = code.slice(fnNode.start, fnNode.end);
-            for (const [vName, info] of domVars.entries()) {
-              if (new RegExp(`\\b${vName}\\b`).test(fnText)) {
-                bodyMatches.push(...info.matches);
-              }
-            }
-          }
-        } else {
-          for (const [vName, info] of domVars.entries()) {
-            if (new RegExp(`\\b${vName}\\b`).test(handlerSnippet)) {
-              bodyMatches.push(...info.matches);
-            }
-          }
-        }
-
-        if (!target && bodyMatches.length === 0) return;
-
-        const key = handlerSnippet.replace(/\s+/g, ' ').trim();
-        if (seenBehaviorCode.has(key)) return;
-        seenBehaviorCode.add(key);
-
-        if (handlerArg.type === 'Identifier' && fnDefs.has(handlerArg.name)) {
-          usedFnNames.add(handlerArg.name);
-        }
-
-        // Collect directly called helper functions inside handler snippet
-        for (const fnName of fnDefs.keys()) {
-          if (new RegExp(`\\b${fnName}\\s*\\(`).test(handlerSnippet)) {
-            usedFnNames.add(fnName);
-          }
-        }
-
-        behaviorItems.push({
-          eventType: eventArg.value,
-          handlerName,
-          matchedBy: [...new Set([...(target?.matches || []), ...bodyMatches])],
-          sourceLabel,
-          code: handlerSnippet,
-          confidence: target ? 'static' : 'inferred'
-        });
       }
-    });
+    }
 
-    // Include referenced named helper functions for complete vertical slice
-    const queue = [...usedFnNames];
-    const visitedFns = new Set();
-    while (queue.length > 0) {
-      const fnName = queue.shift();
-      if (visitedFns.has(fnName)) continue;
-      visitedFns.add(fnName);
-      const fnNode = fnDefs.get(fnName);
-      if (!fnNode) continue;
-      const fnCode = code.slice(fnNode.start, fnNode.end);
-      const key = fnCode.replace(/\s+/g, ' ').trim();
-      if (!seenBehaviorCode.has(key)) {
-        seenBehaviorCode.add(key);
-        behaviorItems.push({
-          eventType: null,
-          handlerName: fnName,
-          matchedBy: [fnName],
-          sourceLabel,
-          code: fnCode,
-          confidence: 'inferred'
-        });
+    if (selected.size === 0) continue;
+
+    for (const idx of selected) {
+      const m = metaList[idx];
+      if (m.isSingleDomBinding && !m.touchesClusterSelector) {
+        for (const v of m.definedVars) crossClusterDomVars.add(v);
       }
-      for (const otherName of fnDefs.keys()) {
-        if (!visitedFns.has(otherName) && new RegExp(`\\b${otherName}\\s*\\(`).test(fnCode)) {
-          queue.push(otherName);
-        }
-      }
+    }
+
+    // Emit strictly in original source order so every declaration precedes its use
+    const ordered = [...selected].sort((a, b) => a - b);
+    for (const idx of ordered) {
+      const m = metaList[idx];
+      const guardedCode = guardDomReferencesInStatement(
+        m.stmt,
+        code,
+        singleDomVars,
+        crossClusterDomVars,
+        m.isListenerStmt,
+        m.isDocumentListener
+      );
+      const isStatic = directMatched.has(idx);
+      const firstDef = [...m.definedVars][0] || null;
+      const eventMatch = m.isListenerStmt
+        ? guardedCode.match(/addEventListener\(\s*['"]([^'"]+)['"]/)
+        : null;
+
+      behaviorItems.push({
+        eventType: eventMatch ? eventMatch[1] : null,
+        handlerName: firstDef || (m.isListenerStmt ? 'listener' : 'statement'),
+        matchedBy: m.matches.length > 0 ? m.matches : [...m.definedVars],
+        sourceLabel,
+        code: guardedCode,
+        confidence: isStatic ? 'static' : 'inferred'
+      });
     }
   }
 
@@ -740,6 +1253,170 @@ function buildShadowLinks(clusterId, clusterIds, allEdges, nodeMap) {
   return shadowLinks;
 }
 
+function buildDesktopLayers(clusterNodes, clusterNodeMap, allEdges, nodeMap) {
+  const clusterIds = new Set(clusterNodes.map((n) => n.id));
+  const roots = clusterNodes.filter((n) => !n.parentId || !clusterNodeMap.has(n.parentId));
+  const orderedRoots = roots.length > 0 ? roots : clusterNodes.slice(0, 1);
+
+  // 1. Structure: Control Tree
+  const treeLines = [];
+  const structureItems = [];
+  const visited = new Set();
+
+  const walkTree = (node, depth) => {
+    if (!node || visited.has(node.id)) return;
+    visited.add(node.id);
+    const pad = '  '.repeat(depth);
+    const raw = node.platformRaw || {};
+    const aid = raw.automationId ? ` #${raw.automationId}` : '';
+    const cType = raw.controlType || node.role;
+    const b = node.bounds || { x: 0, y: 0, w: 0, h: 0 };
+    const line = `${pad}[${cType}${aid}] ${node.label} (${b.w}×${b.h} @ ${b.x},${b.y})`;
+    treeLines.push(line);
+    structureItems.push({
+      nodeId: node.id,
+      role: node.role,
+      controlType: cType,
+      automationId: raw.automationId || '',
+      label: node.label,
+      bounds: b,
+      confidence: 'static'
+    });
+    const children = (node.childrenIds || [])
+      .map((cid) => clusterNodeMap.get(cid))
+      .filter(Boolean);
+    for (const child of children) walkTree(child, depth + 1);
+  };
+
+  for (const root of orderedRoots) walkTree(root, 0);
+  for (const n of clusterNodes) {
+    if (!visited.has(n.id)) walkTree(n, 0);
+  }
+
+  // 2. Style: Layout & Properties
+  const propBlocks = [];
+  const styleItems = [];
+  for (const node of clusterNodes) {
+    const raw = node.platformRaw || {};
+    const b = node.bounds || { x: 0, y: 0, w: 0, h: 0 };
+    const tokens = Array.isArray(node.signals?.tokens) ? node.signals.tokens : [];
+    const block = [
+      `${node.label} (${raw.controlType || node.role}) {`,
+      `  framework: ${raw.frameworkId || 'unknown'};`,
+      `  className: ${raw.className || '(none)'};`,
+      `  bounds: ${b.x}, ${b.y}, ${b.w} × ${b.h};`,
+      `  enabled: ${raw.isEnabled !== false}; offscreen: ${Boolean(raw.isOffscreen)};`,
+      `  tokens: [${tokens.join(', ')}];`,
+      `}`
+    ].join('\n');
+    propBlocks.push(block);
+    styleItems.push({
+      nodeId: node.id,
+      label: node.label,
+      className: raw.className || '',
+      frameworkId: raw.frameworkId || '',
+      isEnabled: raw.isEnabled !== false,
+      isOffscreen: Boolean(raw.isOffscreen),
+      bounds: b,
+      tokens,
+      cssText: block,
+      confidence: 'static'
+    });
+  }
+
+  // 3. Behavior: UIA Interaction Patterns
+  const behaviorItems = [];
+  const patternLines = [];
+  const PATTERN_MAP = {
+    Invoke: 'click',
+    Toggle: 'toggle',
+    Value: 'input',
+    SelectionItem: 'select',
+    ExpandCollapse: 'expand'
+  };
+
+  for (const node of clusterNodes) {
+    const raw = node.platformRaw || {};
+    const patterns = Array.isArray(raw.patterns) ? raw.patterns : [];
+    const mappedEvents = Array.isArray(node.signals?.events) ? node.signals.events : [];
+    if (patterns.length === 0 && mappedEvents.length === 0) continue;
+
+    const desc = patterns
+      .map((p) => (PATTERN_MAP[p] ? `${p} -> ${PATTERN_MAP[p]}` : p))
+      .join(', ');
+    const codeLine = `// ${node.label} (${raw.controlType || node.role})\ncontrol("${raw.automationId || node.id}").patterns([${desc || mappedEvents.map((e) => e.type).join(', ')}]);`;
+    patternLines.push(codeLine);
+    behaviorItems.push({
+      eventType: mappedEvents[0]?.type || null,
+      handlerName: patterns.join('+') || 'uia-control',
+      matchedBy: patterns,
+      sourceLabel: raw.processName || 'desktop-uia',
+      code: codeLine,
+      confidence: 'static'
+    });
+  }
+
+  // 4. Data: Value / State Bindings
+  const DATA_PATTERNS = new Set(['Value', 'Toggle', 'SelectionItem', 'RangeValue']);
+  const dataItems = [];
+  const dataKeys = [];
+  for (const node of clusterNodes) {
+    const raw = node.platformRaw || {};
+    const dataPats = (Array.isArray(raw.patterns) ? raw.patterns : []).filter((p) =>
+      DATA_PATTERNS.has(p)
+    );
+    const stateKeys = Array.isArray(node.signals?.stateKeys) ? node.signals.stateKeys : [];
+    if (dataPats.length === 0 && stateKeys.length === 0) continue;
+
+    const bindingKey = raw.automationId || stateKeys[0] || node.label;
+    dataKeys.push(bindingKey);
+    dataItems.push({
+      stateKey: bindingKey,
+      nodeIds: [node.id],
+      initializer: dataPats.length > 0 ? `UIA Patterns: ${dataPats.join(', ')}` : null,
+      sourceLabel: raw.processName || 'desktop-uia',
+      evidence: dataPats.map((p) => `${node.label} exposes UIA ${p} pattern`),
+      confidence: 'static'
+    });
+  }
+
+  const dataEdges = allEdges.filter(
+    (e) => e.type === 'dataBinding' && (clusterIds.has(e.source) || clusterIds.has(e.target))
+  );
+  const eventEdges = allEdges.filter(
+    (e) => e.type === 'eventBinding' && (clusterIds.has(e.source) || clusterIds.has(e.target))
+  );
+
+  return {
+    structure: {
+      nodeCount: clusterNodes.length,
+      html: treeLines.join('\n'),
+      items: structureItems,
+      confidence: 'static'
+    },
+    style: {
+      ruleCount: styleItems.length,
+      css: propBlocks.join('\n\n'),
+      items: styleItems,
+      confidence: 'static'
+    },
+    behavior: {
+      handlerCount: behaviorItems.length,
+      eventBindingEdgeCount: eventEdges.length,
+      js: patternLines.join('\n\n') || '// No interactive UIA patterns detected in this cluster.',
+      items: behaviorItems,
+      confidence: 'static'
+    },
+    data: {
+      stateKeyCount: dataItems.length,
+      dataBindingEdgeCount: dataEdges.length,
+      stateKeys: dataKeys,
+      items: dataItems,
+      confidence: 'static'
+    }
+  };
+}
+
 export async function verticalSplit({
   clusterId,
   clustersPath = DEFAULT_CLUSTERS_PATH,
@@ -761,6 +1438,50 @@ export async function verticalSplit({
     throw err;
   }
 
+  const targetKind = clustersData.meta?.targetKind || 'web';
+  const allNodes = Array.isArray(clustersData.nodes) ? clustersData.nodes : [];
+  const allEdges = Array.isArray(clustersData.edges) ? clustersData.edges : [];
+  const nodeMap = new Map(allNodes.map((n) => [n.id, n]));
+
+  const clusterNodes = allNodes.filter((n) => Number(n.clusterId) === numericId);
+  const clusterNodeMap = new Map(clusterNodes.map((n) => [n.id, n]));
+  const clusterIds = new Set(clusterNodes.map((n) => n.id));
+  const shadowLinks = buildShadowLinks(numericId, clusterIds, allEdges, nodeMap);
+
+  if (targetKind === 'desktop') {
+    const desktop = buildDesktopLayers(clusterNodes, clusterNodeMap, allEdges, nodeMap);
+    return {
+      meta: {
+        schemaVersion: '2.0',
+        targetKind: 'desktop',
+        clusterId: numericId,
+        clusterTag: `C${numericId}`,
+        clusterName: cluster.name,
+        source: clustersData.meta?.source || null,
+        layerLabels: {
+          structure: 'Control Tree',
+          style: 'Layout & Properties',
+          behavior: 'UIA Patterns',
+          data: 'Value / State Bindings'
+        },
+        bundleFound: true,
+        extractedAt: new Date().toISOString()
+      },
+      cluster,
+      layers: {
+        structure: desktop.structure,
+        style: desktop.style,
+        behavior: desktop.behavior,
+        data: desktop.data
+      },
+      structure: desktop.structure,
+      style: desktop.style,
+      behavior: desktop.behavior,
+      data: desktop.data,
+      shadowLinks
+    };
+  }
+
   let sourceBundle = { styles: [], scripts: [] };
   let bundleFound = true;
   try {
@@ -773,22 +1494,15 @@ export async function verticalSplit({
     }
   }
 
-  const allNodes = Array.isArray(clustersData.nodes) ? clustersData.nodes : [];
-  const allEdges = Array.isArray(clustersData.edges) ? clustersData.edges : [];
-  const nodeMap = new Map(allNodes.map((n) => [n.id, n]));
-
-  const clusterNodes = allNodes.filter((n) => Number(n.clusterId) === numericId);
-  const clusterNodeMap = new Map(clusterNodes.map((n) => [n.id, n]));
-  const clusterIds = new Set(clusterNodes.map((n) => n.id));
-
-  const structure = buildStructureLayer(clusterNodes, clusterNodeMap);
-  const style = buildStyleLayer(clusterNodes, sourceBundle.styles);
+  const structure = buildStructureLayer(clusterNodes, clusterNodeMap, nodeMap);
   const { behavior, data } = buildBehaviorAndData(clusterNodes, allEdges, sourceBundle.scripts);
-  const shadowLinks = buildShadowLinks(numericId, clusterIds, allEdges, nodeMap);
+  const dynamicClasses = collectDynamicClassesFromJs(behavior.js);
+  const style = buildStyleLayer(clusterNodes, sourceBundle.styles, dynamicClasses);
 
   return {
     meta: {
       schemaVersion: '2.0',
+      targetKind,
       clusterId: numericId,
       clusterTag: `C${numericId}`,
       clusterName: cluster.name,

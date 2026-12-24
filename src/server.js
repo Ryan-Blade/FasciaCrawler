@@ -1,16 +1,21 @@
 import { execFile } from 'node:child_process';
 import { createReadStream } from 'node:fs';
-import { readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { readdir, readFile, rm, stat } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { chromium } from 'playwright';
+import {
+  getBlastRadius,
+  inspectCluster,
+  listDesktopApps,
+  scanAndCluster
+} from './engine/stratumEngine.js';
 import { extractCluster } from './extractor/staticExtractor.js';
 import { classifyScripts } from './extractor/classify.js';
 import { probeFeature } from './extractor/behavioralProbe.js';
 import { replicateFromTrace } from './extractor/behavioralReplicator.js';
-import { parseClusterId, verticalSplit } from './extractor/verticalSplit.js';
+import { parseClusterId } from './extractor/verticalSplit.js';
 import { applyOrExport, checkConflicts, computeDiff } from './merge/reconcile.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -18,49 +23,9 @@ const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '..');
 const VAULT_DIR = path.join(ROOT, 'vault');
 const PORT = Number(process.env.PORT || 3234);
-const execFileAsync = promisify(execFile);
 const VALID_EXTRACT_MODES = new Set(['auto', 'static', 'behavioral']);
-const SCAN_TIMEOUT_MS = 90000;
 const CHROMIUM_ARGS = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
 let isScanning = false;
-
-function buildChildEnv() {
-  const existing = process.env.NODE_OPTIONS || '';
-  const hasFlag = existing.includes('--dns-result-order=');
-  const nodeOptions = hasFlag
-    ? existing
-    : `${existing} --dns-result-order=ipv4first`.trim();
-  return { ...process.env, NODE_OPTIONS: nodeOptions };
-}
-
-function validateScanTarget(rawTarget) {
-  if (typeof rawTarget !== 'string') return null;
-  const trimmed = rawTarget.trim();
-  if (!trimmed) return null;
-
-  if (/^https?:\/\//i.test(trimmed)) {
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        return parsed.href;
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  }
-
-  // Allow safe local relative paths inside project root (normalize Windows backslashes)
-  const normalized = trimmed.replace(/\\/g, '/').replace(/^\.\//, '');
-  if (!normalized.includes('..') && /\.(html?|xhtml)$/i.test(normalized)) {
-    const resolved = path.resolve(ROOT, normalized);
-    if (resolved.startsWith(ROOT + path.sep)) {
-      return normalized;
-    }
-  }
-
-  return null;
-}
 const MAX_EXTERNAL_SCRIPT_BYTES = 250 * 1024;
 const SKIP_SCRIPT_URL_RE = /(google-analytics|googletagmanager|gtag|analytics|doubleclick|facebook\.net|connect\.facebook|hotjar|segment\.io|clarity\.ms|sentry|mixpanel|amplitude|intercom|adsbygoogle|telemetry|beacon)/i;
 
@@ -122,25 +87,42 @@ async function resolveExtractionTarget({ clusterId, slug, source, rootSelector, 
       }
     }
 
-    const memberIds = new Set(cluster.nodeIds || []);
+    const hasNodeIdsList = Array.isArray(cluster.nodeIds) && cluster.nodeIds.length > 0;
+    const memberIds = hasNodeIdsList
+      ? new Set(cluster.nodeIds)
+      : new Set(
+          (clustersData.nodes || [])
+            .filter((n) => Number(n.clusterId) === numericId)
+            .map((n) => n.id)
+        );
     const clusterNodes = (clustersData.nodes || []).filter((n) => memberIds.has(n.id));
-    const rootNodes = clusterNodes.filter((n) => !n.parent || !memberIds.has(n.parent));
+    const rootNodes = clusterNodes.filter((n) => {
+      const pid = n.parentId !== undefined ? n.parentId : n.parent;
+      return !pid || !memberIds.has(pid);
+    });
 
     if (!resolvedRootSelector) {
       const primary = rootNodes[0] || clusterNodes[0];
-      resolvedRootSelector = primary?.domPath || (primary?.attributes?.id ? `#${primary.attributes.id}` : cluster.roots?.[0] || null);
+      const primaryAttrs = primary?.attributes || primary?.platformRaw?.attributes || {};
+      resolvedRootSelector =
+        primary?.domPath ||
+        primary?.path ||
+        (primaryAttrs.id ? `#${primaryAttrs.id}` : cluster.roots?.[0] || cluster.name || null);
     }
 
     if (!resolvedSlug) {
       const sitePrefix = deriveSitePrefix(resolvedSource);
-      const rawRoot = cluster.roots?.[0] || `cluster-${cluster.id}`;
+      const rawRoot = cluster.roots?.[0] || cluster.name || `cluster-${cluster.id}`;
       const shortRoot = rawRoot.split('.')[0].replace(/^#/, '');
       resolvedSlug = slugify([sitePrefix, `c${cluster.id}`, shortRoot].filter(Boolean).join('-'));
     }
 
     // Check whether this cluster actually has JS bindings or interactive controls attached
     const hasStaticJsBindings =
-      clusterNodes.some((n) => Array.isArray(n.eventListeners) && n.eventListeners.length > 0) ||
+      clusterNodes.some((n) => {
+        const evs = n.eventListeners || n.signals?.events;
+        return Array.isArray(evs) && evs.length > 0;
+      }) ||
       (clustersData.edges || []).some(
         (e) =>
           (e.type === 'eventBinding' || e.type === 'dataBinding') &&
@@ -148,9 +130,10 @@ async function resolveExtractionTarget({ clusterId, slug, source, rootSelector, 
       );
 
     const hasInteractiveControl = clusterNodes.some((n) => {
-      const tag = (n.type || '').toLowerCase();
-      const role = (n.attributes?.role || '').toLowerCase();
-      const inputType = (n.attributes?.type || '').toLowerCase();
+      const tag = (n.type || n.platformRaw?.tag || '').toLowerCase();
+      const attrs = n.attributes || n.platformRaw?.attributes || {};
+      const role = (attrs.role || '').toLowerCase();
+      const inputType = (attrs.type || '').toLowerCase();
       if (role === 'switch' || role === 'tab') return true;
       if (tag === 'select') return true;
       if (tag === 'input' && inputType !== 'hidden') return true;
@@ -257,10 +240,10 @@ async function collectScriptsForClassify(targetSource) {
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -363,14 +346,30 @@ async function serveStaticFile(req, res, pathname, allowCrossOrigin = false) {
   try {
     decoded = decodeURIComponent(pathname);
   } catch {
-    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.writeHead(400, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Cache-Control': 'no-store'
+    });
     res.end('Bad Request');
     return;
   }
 
-  const resolved = path.resolve(ROOT, `.${decoded}`);
-  if (!resolved.startsWith(ROOT + path.sep) && resolved !== ROOT) {
-    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+  const segments = decoded.split(/[/\\]+/).filter(Boolean);
+  if (segments.some((seg) => seg === '..')) {
+    res.writeHead(403, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Cache-Control': 'no-store'
+    });
+    res.end('Forbidden');
+    return;
+  }
+
+  const resolved = segments.length > 0 ? path.resolve(ROOT, path.join(...segments)) : ROOT;
+  if (resolved !== ROOT && !resolved.startsWith(ROOT + path.sep)) {
+    res.writeHead(403, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Cache-Control': 'no-store'
+    });
     res.end('Forbidden');
     return;
   }
@@ -394,7 +393,10 @@ async function serveStaticFile(req, res, pathname, allowCrossOrigin = false) {
     }
     createReadStream(target).pipe(res);
   } catch {
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.writeHead(404, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Cache-Control': 'no-store'
+    });
     res.end('Not found');
   }
 }
@@ -406,15 +408,18 @@ function validateReconcileTarget(rawTarget) {
   if (!trimmed) return null;
   if (isHttpUrl(trimmed)) return trimmed;
 
-  const normalized = trimmed.replace(/\\/g, '/').replace(/^\.\//, '');
-  if (normalized.includes('..') || path.isAbsolute(trimmed)) {
+  if (path.win32.isAbsolute(trimmed) || path.posix.isAbsolute(trimmed)) {
     return false;
   }
-  const resolved = path.resolve(ROOT, normalized);
+  const segments = trimmed.split(/[/\\]+/).filter((seg) => seg && seg !== '.');
+  if (segments.length === 0 || segments.some((seg) => seg === '..')) {
+    return false;
+  }
+  const resolved = path.resolve(ROOT, path.join(...segments));
   if (!resolved.startsWith(ROOT + path.sep)) {
     return false;
   }
-  return normalized;
+  return segments.join('/');
 }
 
 const server = http.createServer(async (req, res) => {
@@ -423,19 +428,45 @@ const server = http.createServer(async (req, res) => {
   const method = req.method || 'GET';
 
   try {
+    if (pathname === '/api/apps') {
+      if (method !== 'GET') {
+        sendJson(res, 405, { error: 'Method not allowed' });
+        return;
+      }
+      try {
+        const apps = await listDesktopApps();
+        sendJson(res, 200, { apps });
+      } catch (err) {
+        sendJson(res, 500, { error: err.message || 'Failed to list running Windows applications.' });
+      }
+      return;
+    }
+
+    if (pathname === '/api/blast-radius') {
+      if (method !== 'GET') {
+        sendJson(res, 405, { error: 'Method not allowed' });
+        return;
+      }
+      const targetId = reqUrl.searchParams.get('id') || reqUrl.searchParams.get('clusterId') || '';
+      if (!targetId.trim()) {
+        sendJson(res, 400, { error: 'Provide ?id=<clusterIdOrNodeId>.' });
+        return;
+      }
+      try {
+        const radius = await getBlastRadius(targetId);
+        sendJson(res, 200, radius);
+      } catch (err) {
+        sendJson(res, err.code === 'NOT_FOUND' ? 404 : 500, { error: err.message });
+      }
+      return;
+    }
+
     if (pathname === '/api/scan') {
       if (method !== 'POST') {
         sendJson(res, 405, { error: 'Method not allowed' });
         return;
       }
       const body = await readJsonBody(req);
-      const target = validateScanTarget(body.target);
-      if (!target) {
-        sendJson(res, 400, {
-          error: 'Invalid target. Enter an http:// or https:// URL, or a relative fixtures/... path.'
-        });
-        return;
-      }
       if (isScanning) {
         sendJson(res, 409, {
           error: 'A scan is already in progress. Please wait for it to finish.'
@@ -444,58 +475,22 @@ const server = http.createServer(async (req, res) => {
       }
 
       isScanning = true;
-      let currentStep = 'scan';
       try {
-        const execOpts = {
-          cwd: ROOT,
-          timeout: SCAN_TIMEOUT_MS,
-          maxBuffer: 10 * 1024 * 1024,
-          env: buildChildEnv()
-        };
-
-        const scanRes = await execFileAsync(
-          process.execPath,
-          ['src/scanner/domScanner.js', target],
-          execOpts
-        );
-
-        currentStep = 'cluster';
-        const clusterRes = await execFileAsync(
-          process.execPath,
-          ['src/graph/cluster.js'],
-          execOpts
-        );
-
-        currentStep = 'validate';
-        const validateRes = await execFileAsync(
-          process.execPath,
-          ['src/utils/validateSchema.js', '--clustered'],
-          execOpts
-        );
-
-        const clustersFile = path.join(ROOT, 'output', 'clusters.json');
-        const clusters = JSON.parse(await readFile(clustersFile, 'utf8'));
-        clusters.meta = {
-          ...(clusters.meta || {}),
-          source: target,
-          sourceUrl: target
-        };
-        await writeFile(clustersFile, JSON.stringify(clusters, null, 2), 'utf8');
-
-        const logs = {
-          scan: [scanRes.stdout, scanRes.stderr].filter(Boolean).join('\n').trim(),
-          cluster: [clusterRes.stdout, clusterRes.stderr].filter(Boolean).join('\n').trim(),
-          validate: [validateRes.stdout, validateRes.stderr].filter(Boolean).join('\n').trim()
-        };
-
-        sendJson(res, 200, { ok: true, target, clusters, logs });
+        const result = await scanAndCluster({
+          kind: body.kind,
+          target: body.target,
+          pid: body.pid,
+          title: body.title,
+          maxNodes: body.maxNodes
+        });
+        sendJson(res, 200, result);
       } catch (err) {
         const stderr = (err.stderr || '').toString().trim();
         const detail = stderr || err.message || 'Unknown error';
-        console.error(`[${currentStep} error] ${target}: ${detail}`);
-        sendJson(res, 500, {
-          error: `[${currentStep}] ${detail}`,
-          step: currentStep,
+        console.error(`[scan error]: ${detail}`);
+        const isValidationErr = /Invalid target|Desktop scan requires/i.test(detail);
+        sendJson(res, isValidationErr ? 400 : 500, {
+          error: detail,
           stderr
         });
       } finally {
@@ -525,11 +520,7 @@ const server = http.createServer(async (req, res) => {
           return;
         }
         try {
-          const result = await verticalSplit({
-            clusterId: numericId,
-            clustersPath: path.join(ROOT, 'output', 'clusters.json'),
-            bundlePath: path.join(ROOT, 'output', 'source-bundle.json')
-          });
+          const result = await inspectCluster(numericId);
           sendJson(res, 200, result);
         } catch (err) {
           if (err.code === 'CLUSTER_NOT_FOUND') {
@@ -738,11 +729,27 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname.startsWith('/vault/')) {
       if (method !== 'GET' && method !== 'HEAD') {
-        res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.writeHead(405, {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store'
+        });
         res.end('Method not allowed');
         return;
       }
       await serveStaticFile(req, res, pathname, true);
+      return;
+    }
+
+    if (pathname.startsWith('/output/')) {
+      if (method !== 'GET' && method !== 'HEAD') {
+        res.writeHead(405, {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store'
+        });
+        res.end('Method not allowed');
+        return;
+      }
+      await serveStaticFile(req, res, pathname, false);
       return;
     }
 

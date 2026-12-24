@@ -1,0 +1,41 @@
+{
+  "id": "stratum-c2-aside-sidebar",
+  "slug": "c2-aside-sidebar",
+  "tagName": "stratum-c2-aside-sidebar",
+  "sourceUrl": "https://books.toscrape.com",
+  "clusterId": 2,
+  "extractorMode": "static",
+  "confidence": "static-visual-only",
+  "createdAt": "2026-12-20T14:06:22.364Z",
+  "nodeCount": 107,
+  "selectors": {
+    "roots": [
+      "body#default > div.container-fluid > div.page_inner > div.row > aside.sidebar"
+    ],
+    "ids": [
+      "promotions_left"
+    ],
+    "classes": [
+      "sidebar",
+      "col-sm-4",
+      "col-md-3",
+      "side_categories",
+      "nav",
+      "nav-list"
+    ]
+  },
+  "stats": {
+    "cssRules": 26,
+    "customProperties": 0,
+    "resolvedCdpNodes": 107,
+    "dynamicClasses": 0,
+    "shimWrappers": 0,
+    "jsStatements": 0
+  },
+  "files": {
+    "markup": "source/markup.html",
+    "styles": "source/styles.css",
+    "behavior": "source/behavior.js",
+    "bundle": "dist/widget.bundle.js"
+  }
+}

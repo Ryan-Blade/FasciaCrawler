@@ -514,11 +514,18 @@ export async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynam
   const rootPathsForSheetScan = [];
   const rootIdsForSheetScan = [];
 
+  const getNodeAttrs = (node) => node?.attributes || node?.platformRaw?.attributes || {};
+  const getNodeTag = (node) => (node?.type || node?.platformRaw?.tag || '').toLowerCase();
+  const getNodePath = (node) => node?.domPath || node?.path || '';
+  const getNodeEvents = (node) => node?.eventListeners || node?.signals?.events || [];
+
   const queryNodeId = async (node) => {
     const queries = [];
+    const nodePath = getNodePath(node);
+    const nodeAttrs = getNodeAttrs(node);
     // Prefer exact domPath (preserves :nth-of-type for repeated classes like li.col-xs-6 / div.page_inner)
-    if (node.domPath) queries.push(node.domPath);
-    if (node.attributes?.id) queries.push(`#${node.attributes.id}`);
+    if (nodePath) queries.push(nodePath);
+    if (nodeAttrs.id) queries.push(`#${nodeAttrs.id}`);
 
     const expanded = [];
     for (const q of queries) {
@@ -557,7 +564,7 @@ export async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynam
   for (const node of clusterNodes) {
     const nid = await queryNodeId(node);
     if (nid) {
-      addCdpNode(nid, node.type || '', (node.eventListeners?.length || 0) > 0);
+      addCdpNode(nid, getNodeTag(node), getNodeEvents(node).length > 0);
     }
   }
 
@@ -565,12 +572,14 @@ export async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynam
   // like .cart-header, .cart-body, .cart-summary, .cart-total-row, .cart-actions even if omitted
   // from clusters.json)
   for (const rootNode of rootNodes) {
-    if (rootNode.attributes?.id) rootIdsForSheetScan.push(rootNode.attributes.id);
-    if (rootNode.domPath) rootPathsForSheetScan.push(rootNode.domPath);
+    const rootAttrs = getNodeAttrs(rootNode);
+    const rootPath = getNodePath(rootNode);
+    if (rootAttrs.id) rootIdsForSheetScan.push(rootAttrs.id);
+    if (rootPath) rootPathsForSheetScan.push(rootPath);
 
     const rootCdpId = await queryNodeId(rootNode);
     if (!rootCdpId) continue;
-    addCdpNode(rootCdpId, rootNode.type || '', (rootNode.eventListeners?.length || 0) > 0);
+    addCdpNode(rootCdpId, getNodeTag(rootNode), getNodeEvents(rootNode).length > 0);
 
     try {
       const { nodeIds: descIds = [] } = await cdp.send('DOM.querySelectorAll', {
@@ -975,9 +984,9 @@ export async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynam
  */
 async function extractRootMarkup(page, rootNodes, isRemote, closestSelectors = [], explicitBaseUrl = null) {
   const descriptors = rootNodes.map((n) => ({
-    id: n.attributes?.id || null,
-    domPath: n.domPath,
-    fallbackTag: n.type
+    id: n.attributes?.id || n.platformRaw?.attributes?.id || null,
+    domPath: n.domPath || n.path || '',
+    fallbackTag: n.type || n.platformRaw?.tag || 'div'
   }));
 
   const { htmlParts, shimCount } = await page.evaluate(
@@ -1097,6 +1106,34 @@ async function extractRootMarkup(page, rootNodes, isRemote, closestSelectors = [
         }
         if (el) liveRoots.push(el);
       }
+
+      // Avoid split form markup: if any root or descendant is a form control whose enclosing
+      // <form> is not already inside liveRoots, promote that wrapping <form> into liveRoots.
+      const formControlSelector = 'button, input, select, textarea';
+      const promotedRoots = [];
+      for (const el of liveRoots) {
+        let target = el;
+        const controls = [];
+        if (el.matches && el.matches(formControlSelector)) controls.push(el);
+        if (el.querySelectorAll) {
+          el.querySelectorAll(formControlSelector).forEach((c) => controls.push(c));
+        }
+        for (const ctrl of controls) {
+          const form = ctrl.closest('form');
+          if (form && !liveRoots.some((r) => r === form || r.contains(form)) && !promotedRoots.includes(form)) {
+            target = form;
+            break;
+          }
+        }
+        if (!promotedRoots.includes(target)) {
+          promotedRoots.push(target);
+        }
+      }
+      const dedupedRoots = promotedRoots.filter(
+        (cand, idx) => !promotedRoots.some((other, oIdx) => oIdx !== idx && other.contains(cand))
+      );
+      liveRoots.length = 0;
+      liveRoots.push(...dedupedRoots);
 
       const isInsideAnyRoot = (candidate) =>
         liveRoots.some((r) => r === candidate || r.contains(candidate));
@@ -1227,6 +1264,207 @@ function extractDomLookupFromExpr(expr) {
   return null;
 }
 
+function isSingleDomLookupCall(expr) {
+  if (!expr || expr.type !== 'CallExpression') return false;
+  if (expr.callee.type !== 'MemberExpression' || expr.callee.computed) return false;
+  const method = expr.callee.property.name;
+  return method === 'getElementById' || method === 'querySelector';
+}
+
+function collectPatternNames(pattern, out) {
+  if (!pattern) return;
+  if (pattern.type === 'Identifier') {
+    out.add(pattern.name);
+  } else if (pattern.type === 'AssignmentPattern') {
+    collectPatternNames(pattern.left, out);
+  } else if (pattern.type === 'RestElement') {
+    collectPatternNames(pattern.argument, out);
+  } else if (pattern.type === 'ArrayPattern') {
+    for (const el of pattern.elements) collectPatternNames(el, out);
+  } else if (pattern.type === 'ObjectPattern') {
+    for (const prop of pattern.properties) {
+      if (prop.type === 'RestElement') collectPatternNames(prop.argument, out);
+      else collectPatternNames(prop.value, out);
+    }
+  }
+}
+
+function collectHoistedVars(node, out) {
+  if (!node || typeof node !== 'object') return;
+  if (
+    node.type === 'FunctionDeclaration' ||
+    node.type === 'FunctionExpression' ||
+    node.type === 'ArrowFunctionExpression'
+  ) {
+    return;
+  }
+  if (node.type === 'VariableDeclaration' && node.kind === 'var') {
+    for (const decl of node.declarations) collectPatternNames(decl.id, out);
+    return;
+  }
+  for (const [k, v] of Object.entries(node)) {
+    if (k === 'loc' || k === 'range') continue;
+    if (Array.isArray(v)) {
+      for (const item of v) collectHoistedVars(item, out);
+    } else if (v && typeof v === 'object' && typeof v.type === 'string') {
+      collectHoistedVars(v, out);
+    }
+  }
+}
+
+function collectFreeIdentifiers(rootNode) {
+  const freeRefs = new Set();
+
+  const isBound = (name, scopes) => {
+    for (let i = scopes.length - 1; i >= 0; i -= 1) {
+      if (scopes[i].has(name)) return true;
+    }
+    return false;
+  };
+
+  const addRef = (name, scopes) => {
+    if (name && !isBound(name, scopes)) freeRefs.add(name);
+  };
+
+  const visitDefaultExprs = (pattern, scopes, c) => {
+    if (!pattern) return;
+    if (pattern.type === 'AssignmentPattern') {
+      visitDefaultExprs(pattern.left, scopes, c);
+      c(pattern.right, scopes);
+    } else if (pattern.type === 'RestElement') {
+      visitDefaultExprs(pattern.argument, scopes, c);
+    } else if (pattern.type === 'ArrayPattern') {
+      for (const el of pattern.elements) visitDefaultExprs(el, scopes, c);
+    } else if (pattern.type === 'ObjectPattern') {
+      for (const prop of pattern.properties) {
+        if (prop.type === 'RestElement') {
+          visitDefaultExprs(prop.argument, scopes, c);
+        } else {
+          if (prop.computed) c(prop.key, scopes);
+          visitDefaultExprs(prop.value, scopes, c);
+        }
+      }
+    }
+  };
+
+  const visitFn = (node, scopes, c) => {
+    const fnScope = new Set();
+    if (node.type === 'FunctionExpression' && node.id?.name) fnScope.add(node.id.name);
+    for (const param of node.params || []) collectPatternNames(param, fnScope);
+    if (node.body && node.body.type === 'BlockStatement') {
+      collectHoistedVars(node.body, fnScope);
+      for (const inner of node.body.body) {
+        if (inner.type === 'FunctionDeclaration' && inner.id?.name) fnScope.add(inner.id.name);
+      }
+    }
+    const nextScopes = [...scopes, fnScope];
+    for (const param of node.params || []) visitDefaultExprs(param, nextScopes, c);
+    if (node.body) c(node.body, nextScopes);
+  };
+
+  walk.recursive(rootNode, [], {
+    Identifier(node, scopes) {
+      addRef(node.name, scopes);
+    },
+    MemberExpression(node, scopes, c) {
+      c(node.object, scopes);
+      if (node.computed) c(node.property, scopes);
+    },
+    Property(node, scopes, c) {
+      if (node.computed) c(node.key, scopes);
+      c(node.value, scopes);
+    },
+    VariableDeclaration(node, scopes, c) {
+      for (const decl of node.declarations) {
+        visitDefaultExprs(decl.id, scopes, c);
+        if (decl.init) c(decl.init, scopes);
+      }
+    },
+    FunctionDeclaration: visitFn,
+    FunctionExpression: visitFn,
+    ArrowFunctionExpression: visitFn,
+    ClassDeclaration(node, scopes, c) {
+      if (node.superClass) c(node.superClass, scopes);
+      c(node.body, scopes);
+    },
+    ClassExpression(node, scopes, c) {
+      if (node.superClass) c(node.superClass, scopes);
+      const clsScope = node.id?.name ? new Set([node.id.name]) : new Set();
+      c(node.body, [...scopes, clsScope]);
+    },
+    MethodDefinition(node, scopes, c) {
+      if (node.computed) c(node.key, scopes);
+      c(node.value, scopes);
+    },
+    BlockStatement(node, scopes, c) {
+      const blockScope = new Set();
+      for (const stmt of node.body || []) {
+        if (stmt.type === 'VariableDeclaration' && stmt.kind !== 'var') {
+          for (const decl of stmt.declarations) collectPatternNames(decl.id, blockScope);
+        } else if (stmt.type === 'FunctionDeclaration' && stmt.id?.name) {
+          blockScope.add(stmt.id.name);
+        } else if (stmt.type === 'ClassDeclaration' && stmt.id?.name) {
+          blockScope.add(stmt.id.name);
+        }
+      }
+      const nextScopes = blockScope.size > 0 ? [...scopes, blockScope] : scopes;
+      for (const stmt of node.body || []) c(stmt, nextScopes);
+    },
+    ForStatement(node, scopes, c) {
+      const loopScope = new Set();
+      if (node.init?.type === 'VariableDeclaration' && node.init.kind !== 'var') {
+        for (const decl of node.init.declarations) collectPatternNames(decl.id, loopScope);
+      }
+      const nextScopes = loopScope.size > 0 ? [...scopes, loopScope] : scopes;
+      if (node.init) c(node.init, nextScopes);
+      if (node.test) c(node.test, nextScopes);
+      if (node.update) c(node.update, nextScopes);
+      c(node.body, nextScopes);
+    },
+    ForInStatement(node, scopes, c) {
+      const loopScope = new Set();
+      if (node.left?.type === 'VariableDeclaration' && node.left.kind !== 'var') {
+        for (const decl of node.left.declarations) collectPatternNames(decl.id, loopScope);
+      }
+      const nextScopes = loopScope.size > 0 ? [...scopes, loopScope] : scopes;
+      c(node.left, nextScopes);
+      c(node.right, nextScopes);
+      c(node.body, nextScopes);
+    },
+    ForOfStatement(node, scopes, c) {
+      const loopScope = new Set();
+      if (node.left?.type === 'VariableDeclaration' && node.left.kind !== 'var') {
+        for (const decl of node.left.declarations) collectPatternNames(decl.id, loopScope);
+      }
+      const nextScopes = loopScope.size > 0 ? [...scopes, loopScope] : scopes;
+      c(node.left, nextScopes);
+      c(node.right, nextScopes);
+      c(node.body, nextScopes);
+    },
+    CatchClause(node, scopes, c) {
+      const catchScope = new Set();
+      if (node.param) collectPatternNames(node.param, catchScope);
+      const nextScopes = catchScope.size > 0 ? [...scopes, catchScope] : scopes;
+      if (node.param) visitDefaultExprs(node.param, nextScopes, c);
+      c(node.body, nextScopes);
+    },
+    LabeledStatement(node, scopes, c) {
+      c(node.body, scopes);
+    },
+    BreakStatement() {},
+    ContinueStatement() {},
+    UpdateExpression(node, scopes, c) {
+      c(node.argument, scopes);
+    },
+    AssignmentExpression(node, scopes, c) {
+      c(node.left, scopes);
+      c(node.right, scopes);
+    }
+  });
+
+  return freeRefs;
+}
+
 /**
  * Slices cluster-relevant JS statements (state variables, DOM bindings, helper functions,
  * and addEventListener blocks) from inline + same-origin external scripts using Acorn,
@@ -1234,11 +1472,11 @@ function extractDomLookupFromExpr(expr) {
  * to target shadowRoot.
  */
 function sliceBehaviorJs(scripts, clusterIds, clusterClasses, clusterNodes) {
-  // Only treat classes that are reasonably present in the cluster (avoid generic single-letter clashes)
   const localClusterClasses = new Set(clusterClasses);
   const clusterNodeIdsByClass = new Map();
   for (const n of clusterNodes) {
-    for (const c of (n.attributes?.class || '').split(/\s+/).filter(Boolean)) {
+    const tokens = n.signals?.tokens || (n.attributes?.class || n.platformRaw?.attributes?.class || '').split(/\s+/).filter(Boolean);
+    for (const c of tokens) {
       clusterNodeIdsByClass.set(c, (clusterNodeIdsByClass.get(c) || 0) + 1);
     }
   }
@@ -1258,11 +1496,12 @@ function sliceBehaviorJs(scripts, clusterIds, clusterClasses, clusterNodes) {
     if (body.length === 0) continue;
 
     try {
-    // Classify every top-level statement
+    // Classify every top-level statement using scope-aware free identifiers
     const metaList = body.map((stmt, idx) => {
       const definedVars = new Set();
-      const referencedVars = new Set();
+      let isDeclarationStmt = false;
       let isDomBinding = false;
+      let isSingleDomBinding = false;
       let isStateVar = false;
       let isFunctionDef = false;
       let isListenerStmt = false;
@@ -1271,15 +1510,20 @@ function sliceBehaviorJs(scripts, clusterIds, clusterClasses, clusterNodes) {
 
       if (stmt.type === 'FunctionDeclaration' && stmt.id?.name) {
         definedVars.add(stmt.id.name);
+        isDeclarationStmt = true;
         isFunctionDef = true;
+      } else if (stmt.type === 'ClassDeclaration' && stmt.id?.name) {
+        definedVars.add(stmt.id.name);
+        isDeclarationStmt = true;
       } else if (stmt.type === 'VariableDeclaration') {
+        isDeclarationStmt = true;
         for (const decl of stmt.declarations) {
-          if (decl.id.type !== 'Identifier') continue;
-          definedVars.add(decl.id.name);
-          if (decl.init) {
+          collectPatternNames(decl.id, definedVars);
+          if (decl.id.type === 'Identifier' && decl.init) {
             const sel = extractDomLookupFromExpr(decl.init);
             if (sel) {
               isDomBinding = true;
+              if (isSingleDomLookupCall(decl.init)) isSingleDomBinding = true;
               if (selectorMatchesCluster(sel, clusterIds, localClusterClasses)) {
                 touchesClusterSelector = true;
               }
@@ -1288,20 +1532,17 @@ function sliceBehaviorJs(scripts, clusterIds, clusterClasses, clusterNodes) {
               decl.init.type === 'ArrowFunctionExpression'
             ) {
               isFunctionDef = true;
-            } else if (
-              decl.init.type === 'ObjectExpression' ||
-              decl.init.type === 'ArrayExpression' ||
-              decl.init.type === 'Literal' ||
-              decl.init.type === 'NewExpression'
-            ) {
+            } else {
               isStateVar = true;
             }
           }
         }
       }
 
-      // Inspect references and addEventListener calls inside statement
-      walk.ancestor(stmt, {
+      const referencedVars = collectFreeIdentifiers(stmt);
+      for (const v of definedVars) referencedVars.delete(v);
+
+      walk.simple(stmt, {
         CallExpression(node) {
           const sel = extractDomLookupFromExpr(node);
           if (sel && selectorMatchesCluster(sel, clusterIds, localClusterClasses)) {
@@ -1313,29 +1554,13 @@ function sliceBehaviorJs(scripts, clusterIds, clusterClasses, clusterNodes) {
             node.callee.property.name === 'addEventListener'
           ) {
             isListenerStmt = true;
-            if (node.callee.object.type === 'Identifier' && node.callee.object.name === 'document') {
+            if (
+              node.callee.object.type === 'Identifier' &&
+              (node.callee.object.name === 'document' || node.callee.object.name === 'window')
+            ) {
               isDocumentListener = true;
             }
           }
-        },
-        Identifier(node, ancestors) {
-          const parent = ancestors[ancestors.length - 2];
-          if (!parent) return;
-          // Skip property keys and declaration IDs
-          if (parent.type === 'MemberExpression' && !parent.computed && parent.property === node) return;
-          if (parent.type === 'Property' && !parent.computed && parent.key === node) return;
-          if (parent.type === 'VariableDeclarator' && parent.id === node) return;
-          if (parent.type === 'FunctionDeclaration' && parent.id === node) return;
-          if (parent.type === 'FunctionExpression' && parent.id === node) return;
-          if (
-            (parent.type === 'FunctionDeclaration' ||
-              parent.type === 'FunctionExpression' ||
-              parent.type === 'ArrowFunctionExpression') &&
-            parent.params.includes(node)
-          ) {
-            return;
-          }
-          referencedVars.add(node.name);
         }
       });
 
@@ -1344,7 +1569,9 @@ function sliceBehaviorJs(scripts, clusterIds, clusterClasses, clusterNodes) {
         stmt,
         definedVars,
         referencedVars,
+        isDeclarationStmt,
         isDomBinding,
+        isSingleDomBinding,
         isStateVar,
         isFunctionDef,
         isListenerStmt,
@@ -1361,8 +1588,13 @@ function sliceBehaviorJs(scripts, clusterIds, clusterClasses, clusterNodes) {
     // Seed selection: statements directly touching cluster selectors or cluster DOM vars
     const selected = new Set();
     const clusterDomVars = new Set();
+    const singleDomVars = new Set();
+    const crossClusterDomVars = new Set();
 
     for (const m of metaList) {
+      if (m.isSingleDomBinding) {
+        for (const v of m.definedVars) singleDomVars.add(v);
+      }
       if (m.isDomBinding && m.touchesClusterSelector) {
         selected.add(m.idx);
         for (const v of m.definedVars) clusterDomVars.add(v);
@@ -1384,7 +1616,9 @@ function sliceBehaviorJs(scripts, clusterIds, clusterClasses, clusterNodes) {
       }
     }
 
-    // If a document-level listener (e.g. Escape key) calls a function that references cluster state/DOM, pull it in too
+    // Fixed-point transitive dependency closure: pull in matching top-level
+    // VariableDeclaration, FunctionDeclaration, and ClassDeclaration nodes until settled,
+    // plus document/window listeners touching kept state/functions.
     let changed = true;
     while (changed) {
       changed = false;
@@ -1395,19 +1629,17 @@ function sliceBehaviorJs(scripts, clusterIds, clusterClasses, clusterNodes) {
         }
       }
 
-      // Pull in definitions of any needed state vars, functions, or DOM bindings
       for (const v of neededVars) {
         if (!defIndex.has(v)) continue;
         const targetIdx = defIndex.get(v);
         if (selected.has(targetIdx)) continue;
         const target = metaList[targetIdx];
-        if (target.isFunctionDef || target.isStateVar || target.isDomBinding) {
+        if (target.isDeclarationStmt) {
           selected.add(targetIdx);
           changed = true;
         }
       }
 
-      // Pull in document listeners referencing selected functions/state (e.g., Escape closes cartDrawer)
       for (const m of metaList) {
         if (selected.has(m.idx) || !m.isDocumentListener) continue;
         for (const v of m.referencedVars) {
@@ -1423,7 +1655,14 @@ function sliceBehaviorJs(scripts, clusterIds, clusterClasses, clusterNodes) {
 
     if (selected.size === 0) continue;
 
-    // Slice selected statements in original order and rewrite document DOM queries -> shadowRoot
+    for (const idx of selected) {
+      const m = metaList[idx];
+      if (m.isSingleDomBinding && !m.touchesClusterSelector) {
+        for (const v of m.definedVars) crossClusterDomVars.add(v);
+      }
+    }
+
+    // Slice selected statements in original source order and rewrite document DOM queries -> shadowRoot
     const ordered = [...selected].sort((a, b) => a - b);
     const rewrittenStmts = [];
 
@@ -1451,25 +1690,87 @@ function sliceBehaviorJs(scripts, clusterIds, clusterClasses, clusterNodes) {
         }
       });
 
-      // Apply reverse-sorted replacements so offsets stay valid
-      replacements.sort((a, b) => b.start - a.start);
-      for (const rep of replacements) {
-        slice = slice.slice(0, rep.start) + rep.text + slice.slice(rep.end);
+      // Guard nested statements that dereference cross-cluster single-element DOM bindings
+      if (crossClusterDomVars.size > 0) {
+        walk.simple(m.stmt, {
+          BlockStatement(blockNode) {
+            for (const inner of blockNode.body || []) {
+              if (inner.type !== 'ExpressionStatement') continue;
+              let hit = null;
+              walk.simple(inner.expression, {
+                MemberExpression(me) {
+                  if (!hit && me.object.type === 'Identifier' && crossClusterDomVars.has(me.object.name)) {
+                    hit = me.object.name;
+                  }
+                }
+              });
+              if (hit) {
+                let innerSrc = script.code.slice(inner.start, inner.end);
+                const innerOffset = inner.start;
+                const innerReps = [];
+                walk.simple(inner, {
+                  CallExpression(cn) {
+                    if (
+                      cn.callee.type === 'MemberExpression' &&
+                      !cn.callee.computed &&
+                      cn.callee.object.type === 'Identifier' &&
+                      cn.callee.object.name === 'document' &&
+                      ['getElementById', 'querySelector', 'querySelectorAll'].includes(cn.callee.property.name)
+                    ) {
+                      innerReps.push({
+                        start: cn.callee.object.start - innerOffset,
+                        end: cn.callee.object.end - innerOffset,
+                        text: 'shadowRoot'
+                      });
+                    }
+                  }
+                });
+                innerReps.sort((a, b) => b.start - a.start);
+                for (const ir of innerReps) {
+                  innerSrc = innerSrc.slice(0, ir.start) + ir.text + innerSrc.slice(ir.end);
+                }
+                replacements.push({
+                  start: inner.start - baseOffset,
+                  end: inner.end - baseOffset,
+                  text: `if (${hit}) { ${innerSrc} }`
+                });
+              }
+            }
+          }
+        });
       }
 
-      // Guard top-level direct `.addEventListener(` on potentially missing out-of-cluster vars
-      if (m.isListenerStmt && !m.isDocumentListener && m.stmt.type === 'ExpressionStatement') {
+      // Apply reverse-sorted non-overlapping replacements so offsets stay valid
+      replacements.sort((a, b) => b.start - a.start || b.end - a.end);
+      const applied = [];
+      for (const rep of replacements) {
+        if (applied.some((prev) => rep.start < prev.end && rep.end > prev.start)) continue;
+        slice = slice.slice(0, rep.start) + rep.text + slice.slice(rep.end);
+        applied.push(rep);
+      }
+
+      // Guard top-level direct `.addEventListener(` / member access on cross-cluster or single-element DOM bindings
+      if (!m.isDocumentListener && m.stmt.type === 'ExpressionStatement') {
         const expr = m.stmt.expression;
         if (
           expr.type === 'CallExpression' &&
           expr.callee.type === 'MemberExpression' &&
-          expr.callee.property.name === 'addEventListener' &&
           expr.callee.object.type === 'Identifier'
         ) {
           const objName = expr.callee.object.name;
-          if (!clusterDomVars.has(objName)) {
+          if (
+            (m.isListenerStmt && singleDomVars.has(objName)) ||
+            crossClusterDomVars.has(objName)
+          ) {
             slice = `if (${objName}) { ${slice} }`;
           }
+        } else if (
+          expr.type === 'AssignmentExpression' &&
+          expr.left.type === 'MemberExpression' &&
+          expr.left.object.type === 'Identifier' &&
+          crossClusterDomVars.has(expr.left.object.name)
+        ) {
+          slice = `if (${expr.left.object.name}) { ${slice} }`;
         }
       }
 
@@ -1598,15 +1899,29 @@ export async function extractCluster({
   const gotoUrl = isRemote ? targetSource : pathToFileURL(targetSource).href;
   const targetOrigin = isRemote ? new URL(targetSource).origin : null;
 
-  const memberIdSet = new Set(cluster.nodeIds || []);
+  const hasNodeIdsList = Array.isArray(cluster.nodeIds) && cluster.nodeIds.length > 0;
+  const memberIdSet = hasNodeIdsList
+    ? new Set(cluster.nodeIds)
+    : new Set(
+        (clustersData.nodes || [])
+          .filter((n) => Number(n.clusterId) === numericClusterId)
+          .map((n) => n.id)
+      );
   const clusterNodes = (clustersData.nodes || []).filter((n) => memberIdSet.has(n.id));
-  const rootNodes = clusterNodes.filter((n) => !n.parent || !memberIdSet.has(n.parent));
+  const rootNodes = clusterNodes.filter((n) => {
+    const pid = n.parentId !== undefined ? n.parentId : n.parent;
+    return !pid || !memberIdSet.has(pid);
+  });
 
   const clusterIds = new Set();
   const clusterClasses = new Set();
   for (const node of clusterNodes) {
-    if (node.attributes?.id) clusterIds.add(node.attributes.id);
-    for (const cls of (node.attributes?.class || '').split(/\s+/).filter(Boolean)) {
+    const attrs = node.attributes || node.platformRaw?.attributes || {};
+    if (attrs.id) clusterIds.add(attrs.id);
+    const tokens = Array.isArray(node.signals?.tokens)
+      ? node.signals.tokens
+      : (attrs.class || '').split(/\s+/).filter(Boolean);
+    for (const cls of tokens) {
       clusterClasses.add(cls);
     }
   }
@@ -1758,7 +2073,10 @@ export async function extractCluster({
       createdAt: new Date().toISOString(),
       nodeCount: clusterNodes.length,
       selectors: {
-        roots: rootNodes.map((n) => (n.attributes?.id ? `#${n.attributes.id}` : n.domPath)),
+        roots: rootNodes.map((n) => {
+          const attrs = n.attributes || n.platformRaw?.attributes || {};
+          return attrs.id ? `#${attrs.id}` : n.domPath || n.path || n.label;
+        }),
         ids: [...clusterIds],
         classes: [...clusterClasses]
       },

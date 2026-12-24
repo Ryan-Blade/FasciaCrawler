@@ -1,0 +1,53 @@
+{
+  "id": "stratum-books-widget",
+  "slug": "books-widget",
+  "tagName": "stratum-books-widget",
+  "sourceUrl": "https://books.toscrape.com",
+  "clusterId": 4,
+  "extractorMode": "static",
+  "confidence": "static",
+  "createdAt": "2026-12-20T13:49:04.491Z",
+  "nodeCount": 38,
+  "selectors": {
+    "roots": [
+      "body#default > div.container-fluid > div.page_inner > div.row > div.col-sm-8 > section > div:nth-of-type(2) > ol.row > li.col-xs-6:nth-of-type(7)",
+      "body#default > div.container-fluid > div.page_inner > div.row > div.col-sm-8 > section > div:nth-of-type(2) > ol.row > li.col-xs-6:nth-of-type(8)"
+    ],
+    "ids": [],
+    "classes": [
+      "col-xs-6",
+      "col-sm-4",
+      "col-md-3",
+      "col-lg-3",
+      "product_pod",
+      "image_container",
+      "thumbnail",
+      "star-rating",
+      "Four",
+      "icon-star",
+      "product_price",
+      "price_color",
+      "instock",
+      "availability",
+      "icon-ok",
+      "btn",
+      "btn-primary",
+      "btn-block",
+      "Three"
+    ]
+  },
+  "stats": {
+    "cssRules": 68,
+    "customProperties": 0,
+    "resolvedCdpNodes": 38,
+    "dynamicClasses": 0,
+    "shimWrappers": 0,
+    "jsStatements": 0
+  },
+  "files": {
+    "markup": "source/markup.html",
+    "styles": "source/styles.css",
+    "behavior": "source/behavior.js",
+    "bundle": "dist/widget.bundle.js"
+  }
+}

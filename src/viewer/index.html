@@ -3,2763 +3,360 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Stratum — Cluster Graph Viewer</title>
-  <script src="https://unpkg.com/cytoscape@3.30.2/dist/cytoscape.min.js"></script>
-  <style>
-    :root {
-      --bg: #0f172a;
-      --panel: #111827;
-      --surface: #1f2937;
-      --border: #334155;
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    }
-
-    * {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
-    }
-
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      background-color: var(--bg);
-      color: var(--text);
-      height: 100vh;
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
-    }
-
-    /* Header */
-    .topbar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-      padding: 10px 18px;
-      background-color: var(--panel);
-      border-bottom: 1px solid var(--border);
-      flex-shrink: 0;
-    }
-
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      min-width: 0;
-    }
-
-    .brand h1 {
-      font-size: 1rem;
-      font-weight: 700;
-      letter-spacing: -0.01em;
-      white-space: nowrap;
-    }
-
-    .stat-pills {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-
-    .pill {
-      font-size: 0.78rem;
-      padding: 3px 9px;
-      border-radius: 999px;
-      background-color: var(--surface);
-      border: 1px solid var(--border);
-      color: var(--muted);
-      white-space: nowrap;
-    }
-
-    .pill strong {
-      color: var(--text);
-      font-weight: 600;
-    }
-
-    .toolbar-actions {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-shrink: 0;
-    }
-
-    .segmented {
-      display: inline-flex;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      overflow: hidden;
-      background-color: var(--surface);
-    }
-
-    .segmented button {
-      padding: 5px 10px;
-      font-size: 0.78rem;
-      font-weight: 500;
-      color: var(--muted);
-      background: transparent;
-      border: none;
-      cursor: pointer;
-    }
-
-    .segmented button + button {
-      border-left: 1px solid var(--border);
-    }
-
-    .segmented button.active {
-      background-color: rgba(56, 189, 248, 0.2);
-      color: #ffffff;
-    }
-
-    .btn {
-      padding: 5px 11px;
-      font-size: 0.78rem;
-      font-weight: 500;
-      color: var(--text);
-      background-color: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      cursor: pointer;
-      white-space: nowrap;
-    }
-
-    .btn:hover {
-      border-color: var(--accent);
-      color: #ffffff;
-    }
-
-    .btn:disabled {
-      opacity: 0.55;
-      cursor: not-allowed;
-    }
-
-    .btn-primary {
-      background-color: #2563eb;
-      border-color: #3b82f6;
-      color: #ffffff;
-      font-weight: 600;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-    }
-
-    .btn-primary:hover:not(:disabled) {
-      background-color: #1d4ed8;
-      border-color: #60a5fa;
-    }
-
-    .spinner {
-      width: 12px;
-      height: 12px;
-      border: 2px solid rgba(255, 255, 255, 0.35);
-      border-top-color: #ffffff;
-      border-radius: 50%;
-      animation: spin 0.7s linear infinite;
-      display: inline-block;
-    }
-
-    @keyframes spin {
-      to { transform: rotate(360deg); }
-    }
-
-    /* Vault Dropdown */
-    .vault-menu-wrap {
-      position: relative;
-    }
-
-    .vault-dropdown {
-      position: absolute;
-      right: 0;
-      top: calc(100% + 6px);
-      width: 310px;
-      max-height: 360px;
-      overflow-y: auto;
-      background-color: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-      padding: 6px;
-      z-index: 60;
-      display: none;
-    }
-
-    .vault-dropdown.open {
-      display: block;
-    }
-
-    .vault-item-row {
-      display: flex;
-      align-items: stretch;
-      gap: 4px;
-    }
-
-    .vault-item {
-      flex: 1;
-      min-width: 0;
-      text-align: left;
-      background: transparent;
-      border: 1px solid transparent;
-      border-radius: 6px;
-      padding: 8px 10px;
-      color: var(--text);
-      cursor: pointer;
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-    }
-
-    .vault-item-del {
-      width: 28px;
-      flex-shrink: 0;
-      background: transparent;
-      border: 1px solid transparent;
-      border-radius: 6px;
-      color: var(--muted);
-      font-size: 0.95rem;
-      line-height: 1;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-    }
-
-    .vault-item-del:hover {
-      background-color: rgba(239, 68, 68, 0.18);
-      border-color: rgba(239, 68, 68, 0.45);
-      color: #fca5a5;
-    }
-
-    .vault-item:hover {
-      background-color: var(--surface);
-      border-color: var(--border);
-    }
-
-    .vault-item-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      font-family: var(--mono);
-      font-size: 0.78rem;
-      font-weight: 600;
-      color: var(--accent);
-    }
-
-    .vault-item-meta {
-      font-size: 0.72rem;
-      color: var(--muted);
-    }
-
-    .vault-empty {
-      padding: 12px 10px;
-      font-size: 0.8rem;
-      color: var(--muted);
-      text-align: center;
-    }
-
-    /* Lazy-Loaded Sandbox Modal / Drawer */
-    .sandbox-backdrop {
-      position: fixed;
-      inset: 0;
-      background-color: rgba(2, 6, 23, 0.74);
-      backdrop-filter: blur(3px);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 24px;
-      z-index: 100;
-    }
-
-    .sandbox-modal {
-      width: min(1120px, 100%);
-      height: min(86vh, 820px);
-      background-color: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
-    }
-
-    .sandbox-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 12px 16px;
-      border-bottom: 1px solid var(--border);
-      background-color: #0b1120;
-      flex-wrap: wrap;
-    }
-
-    .sandbox-title-group {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-
-    .sandbox-title {
-      font-family: var(--mono);
-      font-size: 0.92rem;
-      font-weight: 700;
-      color: #ffffff;
-    }
-
-    .sandbox-actions {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .sandbox-tabs {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 8px 16px;
-      border-bottom: 1px solid var(--border);
-      background-color: var(--panel);
-    }
-
-    .sandbox-tab {
-      padding: 5px 12px;
-      border-radius: 6px;
-      border: 1px solid transparent;
-      background: transparent;
-      color: var(--muted);
-      font-size: 0.78rem;
-      font-weight: 600;
-      cursor: pointer;
-    }
-
-    .sandbox-tab:hover {
-      color: var(--text);
-      background-color: var(--surface);
-    }
-
-    .sandbox-tab.active {
-      color: #ffffff;
-      background-color: rgba(56, 189, 248, 0.16);
-      border-color: var(--accent);
-    }
-
-    .sandbox-body {
-      flex: 1;
-      min-height: 0;
-      position: relative;
-      display: flex;
-      flex-direction: column;
-      background-color: #0b1120;
-    }
-
-    .sandbox-iframe {
-      width: 100%;
-      height: 100%;
-      border: none;
-      background-color: #f8fafc;
-    }
-
-    .sandbox-code-wrap {
-      flex: 1;
-      overflow: auto;
-      padding: 16px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-
-    .sandbox-code {
-      margin: 0;
-      padding: 14px;
-      border-radius: 8px;
-      background-color: #0f172a;
-      border: 1px solid var(--border);
-      font-family: var(--mono);
-      font-size: 0.78rem;
-      line-height: 1.5;
-      color: #e2e8f0;
-      white-space: pre;
-      overflow-x: auto;
-      flex: 1;
-    }
-
-    .sandbox-error {
-      padding: 18px;
-      color: #fecaca;
-      background-color: rgba(127, 29, 29, 0.35);
-      border: 1px solid #ef4444;
-      border-radius: 8px;
-      margin: 16px;
-      font-size: 0.85rem;
-      line-height: 1.5;
-    }
-
-    .toast {
-      position: fixed;
-      right: 20px;
-      bottom: 20px;
-      background-color: #0f172a;
-      border: 1px solid var(--accent);
-      color: #f8fafc;
-      padding: 8px 14px;
-      border-radius: 8px;
-      font-size: 0.8rem;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-      z-index: 200;
-    }
-
-    /* Target Input Startup Overlay */
-    .target-overlay {
-      position: fixed;
-      inset: 0;
-      background: radial-gradient(circle at 30% 20%, rgba(30, 41, 59, 0.96) 0%, rgba(11, 17, 32, 0.98) 75%);
-      backdrop-filter: blur(6px);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 24px;
-      z-index: 150;
-    }
-
-    .target-overlay.hidden {
-      display: none;
-    }
-
-    .target-card {
-      width: min(560px, 100%);
-      background-color: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 28px 30px;
-      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-    }
-
-    .target-card h2 {
-      font-size: 1.35rem;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-      color: #ffffff;
-    }
-
-    .target-subtitle {
-      font-size: 0.88rem;
-      color: var(--muted);
-      line-height: 1.5;
-      margin-top: 4px;
-    }
-
-    .target-input {
-      width: 100%;
-      padding: 11px 14px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background-color: #0b1120;
-      color: var(--text);
-      font-family: var(--mono);
-      font-size: 0.88rem;
-    }
-
-    .target-input:focus {
-      outline: 2px solid var(--accent);
-      outline-offset: 1px;
-      border-color: var(--accent);
-    }
-
-    .preset-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 7px;
-      align-items: center;
-    }
-
-    .preset-label {
-      font-size: 0.72rem;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: var(--muted);
-      margin-right: 4px;
-    }
-
-    .preset-btn {
-      font-family: var(--mono);
-      font-size: 0.73rem;
-      padding: 4px 9px;
-      border-radius: 6px;
-      background-color: var(--surface);
-      border: 1px solid var(--border);
-      color: var(--accent);
-      cursor: pointer;
-    }
-
-    .preset-btn:hover:not(:disabled) {
-      border-color: var(--accent);
-      background-color: rgba(56, 189, 248, 0.12);
-    }
-
-    .target-actions {
-      display: flex;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-
-    .target-actions .btn-primary {
-      flex: 2;
-      justify-content: center;
-      padding: 10px 16px;
-      font-size: 0.88rem;
-    }
-
-    .target-actions .btn {
-      flex: 1;
-      justify-content: center;
-      padding: 10px 14px;
-      font-size: 0.86rem;
-    }
-
-    .target-status {
-      display: none;
-      align-items: center;
-      gap: 9px;
-      font-size: 0.84rem;
-      color: var(--accent);
-      padding: 10px 12px;
-      border-radius: 8px;
-      background-color: rgba(56, 189, 248, 0.1);
-      border: 1px solid rgba(56, 189, 248, 0.35);
-    }
-
-    .target-status.visible {
-      display: flex;
-    }
-
-    .target-error {
-      display: none;
-      font-size: 0.83rem;
-      line-height: 1.45;
-      color: #fecaca;
-      padding: 10px 12px;
-      border-radius: 8px;
-      background-color: rgba(127, 29, 29, 0.35);
-      border: 1px solid #ef4444;
-      word-break: break-word;
-    }
-
-    .target-error.visible {
-      display: block;
-    }
-
-    /* Cluster Tab Bar */
-    .tabbar {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 7px 14px;
-      background-color: #0b1120;
-      border-bottom: 1px solid var(--border);
-      overflow-x: auto;
-      flex-shrink: 0;
-    }
-
-    .tabbar::-webkit-scrollbar {
-      height: 5px;
-    }
-
-    .tabbar::-webkit-scrollbar-thumb {
-      background-color: var(--border);
-      border-radius: 3px;
-    }
-
-    .tab-btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      padding: 5px 12px;
-      border-radius: 999px;
-      border: 1px solid var(--border);
-      background-color: var(--panel);
-      color: var(--muted);
-      font-size: 0.78rem;
-      font-weight: 500;
-      cursor: pointer;
-      white-space: nowrap;
-      flex-shrink: 0;
-    }
-
-    .tab-btn:hover {
-      color: var(--text);
-      border-color: #475569;
-    }
-
-    .tab-btn.active {
-      color: #ffffff;
-      background-color: rgba(56, 189, 248, 0.14);
-      border-color: var(--tab-accent, var(--accent));
-      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
-    }
-
-    /* Main Workspace */
-    .workspace {
-      flex: 1;
-      display: flex;
-      min-height: 0;
-    }
-
-    .canvas-wrap {
-      flex: 1;
-      position: relative;
-      background: radial-gradient(circle at 30% 25%, #172036 0%, #0f172a 70%);
-      min-width: 0;
-    }
-
-    #cy {
-      width: 100%;
-      height: 100%;
-    }
-
-    .legend-overlay {
-      position: absolute;
-      left: 14px;
-      bottom: 14px;
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      background-color: rgba(17, 24, 39, 0.9);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 8px 10px;
-      backdrop-filter: blur(4px);
-    }
-
-    .legend-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 0.74rem;
-      padding: 3px 8px;
-      border-radius: 6px;
-      background-color: var(--surface);
-      border: 1px solid var(--border);
-      color: var(--text);
-      cursor: pointer;
-    }
-
-    .legend-chip.active {
-      border-color: var(--accent);
-      background-color: rgba(56, 189, 248, 0.14);
-    }
-
-    .legend-chip.dimmed {
-      opacity: 0.42;
-    }
-
-    .swatch {
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      flex-shrink: 0;
-    }
-
-    .line-swatch {
-      width: 14px;
-      height: 3px;
-      border-radius: 2px;
-      flex-shrink: 0;
-    }
-
-    .error-banner {
-      position: absolute;
-      inset: 24px;
-      margin: auto;
-      max-width: 520px;
-      height: fit-content;
-      padding: 20px;
-      background-color: #1e1b2e;
-      border: 1px solid #ef4444;
-      border-radius: 10px;
-      color: #fecaca;
-      display: none;
-      line-height: 1.5;
-      font-size: 0.9rem;
-    }
-
-    .error-banner code {
-      font-family: var(--mono);
-      background-color: rgba(0, 0, 0, 0.35);
-      padding: 2px 6px;
-      border-radius: 4px;
-      color: #ffffff;
-    }
-
-    /* Side Panel */
-    .sidebar {
-      width: 350px;
-      flex-shrink: 0;
-      background-color: var(--panel);
-      border-left: 1px solid var(--border);
-      display: flex;
-      flex-direction: column;
-      overflow: hidden;
-    }
-
-    .sidebar-section {
-      padding: 13px 15px;
-      border-bottom: 1px solid var(--border);
-    }
-
-    .sidebar-scroll {
-      flex: 1;
-      overflow-y: auto;
-      padding: 13px 15px;
-    }
-
-    .section-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 9px;
-    }
-
-    .section-title {
-      font-size: 0.72rem;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: var(--muted);
-    }
-
-    /* Sliders */
-    .slider-grid {
-      display: flex;
-      flex-direction: column;
-      gap: 7px;
-    }
-
-    .slider-row {
-      display: grid;
-      grid-template-columns: 118px 1fr 40px;
-      align-items: center;
-      gap: 8px;
-      font-size: 0.78rem;
-    }
-
-    .slider-row label {
-      color: var(--text);
-      white-space: nowrap;
-    }
-
-    .slider-row input[type="range"] {
-      width: 100%;
-      accent-color: var(--accent);
-      cursor: pointer;
-    }
-
-    .slider-val {
-      font-family: var(--mono);
-      font-size: 0.74rem;
-      color: var(--accent);
-      text-align: right;
-    }
-
-    .slider-note {
-      margin-top: 7px;
-      font-size: 0.71rem;
-      color: var(--muted);
-      line-height: 1.35;
-    }
-
-    /* Inspector */
-    .empty-hint {
-      font-size: 0.84rem;
-      color: var(--muted);
-      line-height: 1.5;
-    }
-
-    .inspector-title {
-      font-size: 1rem;
-      font-weight: 700;
-      margin-bottom: 6px;
-      word-break: break-word;
-    }
-
-    .badge-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      margin-bottom: 12px;
-    }
-
-    .badge {
-      font-size: 0.72rem;
-      font-weight: 600;
-      padding: 2px 8px;
-      border-radius: 999px;
-      background-color: var(--surface);
-      border: 1px solid var(--border);
-      color: var(--text);
-    }
-
-    .badge.static {
-      border-color: #3b82f6;
-      color: #93c5fd;
-      background-color: rgba(59, 130, 246, 0.14);
-    }
-
-    .badge.static-visual-only {
-      border-color: #60a5fa;
-      color: #bfdbfe;
-      background-color: rgba(96, 165, 250, 0.12);
-      border-style: dashed;
-    }
-
-    .badge.behaviorally-verified {
-      border-color: #22c55e;
-      color: #86efac;
-      background-color: rgba(34, 197, 94, 0.14);
-    }
-
-    .badge.inferred {
-      border-color: #f59e0b;
-      color: #fcd34d;
-      background-color: rgba(245, 158, 11, 0.14);
-    }
-
-    .badge.replay-score {
-      border-color: #334155;
-      color: #e2e8f0;
-      font-family: var(--mono);
-    }
-
-    .badge.hidden-node {
-      border-color: #94a3b8;
-      color: #cbd5e1;
-      border-style: dashed;
-    }
-
-    .field {
-      margin-bottom: 12px;
-    }
-
-    .field-label {
-      font-size: 0.72rem;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: var(--muted);
-      margin-bottom: 4px;
-    }
-
-    .field-value {
-      font-size: 0.82rem;
-      color: var(--text);
-      line-height: 1.45;
-    }
-
-    .mono-box {
-      font-family: var(--mono);
-      font-size: 0.75rem;
-      background-color: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 8px 10px;
-      word-break: break-word;
-      line-height: 1.45;
-      color: #e2e8f0;
-    }
-
-    .evidence-list {
-      list-style: none;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-
-    .evidence-list li {
-      font-size: 0.79rem;
-      line-height: 1.4;
-      background-color: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 7px 9px;
-      color: #e2e8f0;
-    }
-
-    .signal-table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 0.77rem;
-    }
-
-    .signal-table td {
-      padding: 4px 2px;
-      border-bottom: 1px solid rgba(51, 65, 85, 0.6);
-    }
-
-    .signal-table td:last-child {
-      font-family: var(--mono);
-      text-align: right;
-      color: var(--accent);
-    }
-
-    .link-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      font-size: 0.75rem;
-      font-family: var(--mono);
-      padding: 3px 8px;
-      margin: 0 5px 5px 0;
-      background-color: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 5px;
-      color: var(--accent);
-      cursor: pointer;
-    }
-
-    .link-chip:hover {
-      border-color: var(--accent);
-    }
-
-    .kv-list {
-      font-size: 0.77rem;
-      color: #cbd5e1;
-      display: grid;
-      grid-template-columns: auto 1fr;
-      gap: 3px 10px;
-    }
-
-    .kv-list dt {
-      font-family: var(--mono);
-      color: var(--muted);
-    }
-
-    .kv-list dd {
-      font-family: var(--mono);
-      word-break: break-word;
-    }
-  </style>
+  <title>Stratum — Topology &amp; Component Explorer</title>
+  <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
+  <!-- Minimal Top Bar -->
   <header class="topbar">
-    <div class="brand">
-      <h1>Stratum Graph Viewer</h1>
-      <div class="stat-pills" id="stat-pills">
-        <span class="pill">Loading clusters.json...</span>
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+            <circle cx="6" cy="12" r="3" fill="#38bdf8"/>
+            <circle cx="17" cy="6" r="2.6" fill="#a78bfa"/>
+            <circle cx="17" cy="18" r="2.6" fill="#34d399"/>
+            <path d="M8.7 10.6L14.5 7.4M8.7 13.4L14.5 16.6M17 8.6V15.4" stroke="rgba(226,232,240,0.6)" stroke-width="1.6"/>
+          </svg>
+        </span>
+        <h1>Stratum</h1>
       </div>
+      <span class="source-pill" id="source-url-pill" title="Current scanned target">No target loaded</span>
+      <button class="btn btn-subtle" id="btn-new-website" type="button">New Target</button>
     </div>
-    <div class="toolbar-actions">
+
+    <div class="topbar-right">
+      <div class="kpi-strip" id="stat-pills" aria-label="Live graph metrics">
+        <span class="kpi">Nodes <strong id="kpi-nodes">—</strong></span>
+        <span class="kpi">Links <strong id="kpi-links">—</strong></span>
+        <span class="kpi">Modularity <strong id="kpi-modularity">—</strong></span>
+      </div>
+      <div class="topbar-divider" aria-hidden="true"></div>
+      <button class="btn btn-subtle btn-icon-label" id="btn-layout-play" type="button" title="Play or pause force layout">
+        <span class="play-icon" id="play-icon" aria-hidden="true">▶</span>
+        <span id="play-label">Play</span>
+      </button>
+      <div class="vault-menu-wrap">
+        <button class="btn btn-subtle" id="btn-vault" type="button">Vault (0)</button>
+        <div class="vault-dropdown" id="vault-dropdown"></div>
+      </div>
+      <button class="btn btn-subtle" id="btn-save-png" type="button">Export PNG</button>
+    </div>
+  </header>
+
+  <!-- Horizontal Scrollable Cluster Pill Tabs -->
+  <div class="subbar">
+    <nav class="tabbar" id="cluster-tabs" aria-label="Cluster views"></nav>
+    <div class="subbar-actions">
+      <button class="btn btn-primary" id="btn-subbar-dissect" type="button" hidden title="Open Phase 4 Component Workbench for focused cluster">Dissect Component</button>
       <div class="segmented" role="group" aria-label="Layout mode">
         <button id="btn-layout-force" type="button" class="active">Force</button>
         <button id="btn-layout-tree" type="button">Tree</button>
       </div>
-      <button class="btn btn-primary" id="btn-extract-cluster" type="button" style="display:none">Extract &amp; Sandbox</button>
-      <button class="btn" id="btn-new-website" type="button">New Website</button>
-      <div class="vault-menu-wrap">
-        <button class="btn" id="btn-vault" type="button">Vault (0)</button>
-        <div class="vault-dropdown" id="vault-dropdown"></div>
-      </div>
-      <button class="btn" id="btn-relayout" type="button">Re-layout</button>
-      <button class="btn" id="btn-fit" type="button">Fit</button>
-      <button class="btn" id="btn-save-png" type="button">Save PNG</button>
-      <button class="btn" id="btn-clear" type="button">Reset Filter</button>
+      <button class="btn btn-ghost" id="btn-fit" type="button" title="Fit visible nodes">Fit</button>
     </div>
-  </header>
+  </div>
 
-  <nav class="tabbar" id="cluster-tabs" aria-label="Cluster views"></nav>
-
+  <!-- Main Workspace -->
   <main class="workspace">
-    <section class="canvas-wrap">
-      <div id="cy"></div>
-      <div class="legend-overlay" id="edge-legend"></div>
+    <!-- Collapsible Left Inspector Rail (280px) -->
+    <div class="left-rail-shell" id="left-rail-shell">
+      <aside class="left-rail" id="left-rail" aria-label="Inspector controls">
+        <div class="rail-tabs" role="tablist" aria-label="Inspector sections">
+          <button type="button" role="tab" class="rail-tab active" data-rail-tab="general">General</button>
+          <button type="button" role="tab" class="rail-tab" data-rail-tab="signals">Signals</button>
+          <button type="button" role="tab" class="rail-tab" data-rail-tab="extract">Extract</button>
+        </div>
+
+        <div class="rail-body">
+          <!-- General Sub-Tab -->
+          <section class="rail-panel active" data-rail-panel="general">
+            <div class="control-group">
+              <label class="control-label" for="select-node-size">Node Size Metric</label>
+              <select id="select-node-size" class="control-select">
+                <option value="degree" selected>Degree</option>
+                <option value="uniform">Uniform</option>
+              </select>
+            </div>
+
+            <div class="control-group">
+              <label class="control-label" for="select-node-color">Node Color</label>
+              <select id="select-node-color" class="control-select">
+                <option value="community" selected>Community</option>
+                <option value="role">Tag Type</option>
+              </select>
+              <div class="role-legend" id="role-legend" hidden></div>
+            </div>
+
+            <div class="control-group">
+              <div class="control-row-head">
+                <label class="control-label" for="slider-node-scale">Node Scale</label>
+                <span class="mono-val" id="val-node-scale">1.0×</span>
+              </div>
+              <input id="slider-node-scale" class="range-input" type="range" min="0.5" max="2.0" step="0.1" value="1.0">
+            </div>
+
+            <div class="control-group control-toggle-row">
+              <label class="control-label" for="toggle-all-labels">Show All Labels</label>
+              <label class="switch">
+                <input id="toggle-all-labels" type="checkbox">
+                <span class="switch-track"></span>
+              </label>
+            </div>
+
+            <div class="control-group control-toggle-row">
+              <label class="control-label" for="toggle-cluster-hulls">Show Cluster Hulls</label>
+              <label class="switch">
+                <input id="toggle-cluster-hulls" type="checkbox" checked>
+                <span class="switch-track"></span>
+              </label>
+            </div>
+
+            <div class="rail-sep"></div>
+
+            <div class="control-group">
+              <div class="control-row-head">
+                <label class="control-label" for="slider-min-weight">Min Edge Weight</label>
+                <span class="mono-val" id="val-min-weight">0.25</span>
+              </div>
+              <input id="slider-min-weight" class="range-input" type="range" min="0" max="0.8" step="0.05" value="0.25">
+              <div class="control-hint">
+                <span>Visible links</span>
+                <span class="mono-val" id="visible-edge-count">0 / 0</span>
+              </div>
+            </div>
+
+            <div class="control-actions-row">
+              <button class="btn btn-subtle" id="btn-relayout" type="button">Re-layout</button>
+              <button class="btn btn-subtle" id="btn-clear" type="button">Reset Filter</button>
+            </div>
+          </section>
+
+          <!-- Signals Sub-Tab -->
+          <section class="rail-panel" data-rail-panel="signals">
+            <div class="section-header">
+              <span class="section-title">5-Signal Weights</span>
+              <button class="btn btn-ghost" id="btn-reset-weights" type="button">Reset</button>
+            </div>
+            <div class="slider-grid" id="weight-sliders"></div>
+            <p class="rail-note">
+              Live preview adjusts edge weights from the stored effective coefficients. Re-run <code>src/graph/cluster.js</code> to recompute Louvain communities.
+            </p>
+            <div class="rail-sep"></div>
+            <div class="section-header">
+              <span class="section-title">Edge Counts</span>
+            </div>
+            <table class="signal-table" id="rail-edge-counts"></table>
+          </section>
+
+          <!-- Extract Sub-Tab -->
+          <section class="rail-panel" data-rail-panel="extract">
+            <div class="section-header">
+              <span class="section-title">Selected Cluster</span>
+            </div>
+            <div class="extract-summary" id="extract-summary">
+              <p class="empty-hint">Select a cluster pill tab (<code>C0</code>, <code>C1</code>, …) above to dissect or extract it as a reusable component.</p>
+            </div>
+
+            <div class="control-group">
+              <span class="control-label">Extraction Mode</span>
+              <div class="segmented segmented-full" role="group" aria-label="Extraction mode">
+                <button type="button" data-extract-tab-mode="auto" class="active">Auto</button>
+                <button type="button" data-extract-tab-mode="static">Static</button>
+                <button type="button" data-extract-tab-mode="behavioral">Behavioral</button>
+              </div>
+            </div>
+
+            <div class="extract-btn-stack">
+              <button class="btn btn-primary btn-full" id="btn-extract-cluster" type="button" disabled>
+                Extract &amp; Sandbox
+              </button>
+              <button class="btn btn-subtle btn-full" id="btn-dissect-component" type="button" disabled>
+                Open Workbench
+              </button>
+            </div>
+
+            <p class="rail-note">
+              <strong>Extract &amp; Sandbox</strong> bundles a portable Shadow DOM custom element into <code>vault/</code>. <strong>Open Workbench</strong> slices all 4 editable vertical layers and tracks shadow-link blast radius.
+            </p>
+          </section>
+        </div>
+      </aside>
+
+      <button
+        id="btn-rail-toggle"
+        class="rail-edge-toggle"
+        type="button"
+        aria-label="Collapse inspector rail"
+        aria-expanded="true"
+        title="Toggle inspector rail"
+      >‹</button>
+    </div>
+
+    <!-- Graph Canvas (Stratum Graph Lab 3-View Stage) -->
+    <section class="canvas-wrap" id="graph-stage">
+      <div class="canvas-toolbar" aria-label="Graph view controls">
+        <div class="view-switcher" role="tablist" aria-label="Graph view mode">
+          <button type="button" role="tab" class="view-tab" data-graph-view="zoom" aria-selected="true">Zoomable clusters</button>
+          <button type="button" role="tab" class="view-tab" data-graph-view="ring" aria-selected="false">Coupling ring</button>
+          <button type="button" role="tab" class="view-tab" data-graph-view="mat" aria-selected="false">Matrix</button>
+          <button type="button" role="tab" class="view-tab" data-graph-view="spatial" aria-selected="false">Spatial wireframe</button>
+        </div>
+        <span class="canvas-hint" id="canvas-hint">Scroll to zoom, drag to pan, click a cluster to fly in, double-click to dissect. Click a node to inspect.</span>
+      </div>
+
+      <canvas id="graph-canvas" role="img" aria-label="Graph visualization"></canvas>
+      <div class="canvas-tip" id="canvas-tip"></div>
+
+      <div class="legend-overlay" id="edge-legend" aria-label="Edge type filter"></div>
+
+      <div class="zoom-controls" id="zoom-controls" aria-label="Zoom controls">
+        <button type="button" class="zoom-btn" id="btn-zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
+        <button type="button" class="zoom-btn" id="btn-zoom-out" title="Zoom out" aria-label="Zoom out">&minus;</button>
+        <button type="button" class="zoom-btn zoom-btn-fit" id="btn-zoom-fit" title="Fit all clusters" aria-label="Fit all">Fit</button>
+      </div>
+
       <div class="error-banner" id="error-banner"></div>
     </section>
 
-    <aside class="sidebar">
-      <section class="sidebar-section">
-        <div class="section-header">
-          <span class="section-title">Edge Filter</span>
-          <span class="slider-val" id="visible-edge-count">0 / 0</span>
-        </div>
-        <div class="slider-grid">
-          <div class="slider-row">
-            <label for="slider-min-weight">Min Edge Weight</label>
-            <input id="slider-min-weight" type="range" min="0" max="0.8" step="0.05" value="0.25">
-            <span class="slider-val" id="val-min-weight">0.25</span>
-          </div>
-        </div>
-        <p class="slider-note">
-          Hides weaker structural edges. <code>eventBinding</code> &amp; <code>dataBinding</code> stay always visible and highlighted (thick/dashed).
-        </p>
-      </section>
-
-      <section class="sidebar-section">
-        <div class="section-header">
-          <span class="section-title">Signal Weights (Live Preview)</span>
-          <button class="btn" id="btn-reset-weights" type="button">Reset</button>
-        </div>
-        <div class="slider-grid" id="weight-sliders"></div>
-        <p class="slider-note">
-          Adjusts edge widths &amp; dominant types live from stored 5-signal scores.
-          Re-run <code>src/graph/cluster.js</code> to recompute Louvain communities.
-        </p>
-      </section>
-
-      <section class="sidebar-scroll" id="inspector">
-        <div class="section-header">
-          <span class="section-title">Inspector</span>
-        </div>
-        <p class="empty-hint">Click any node or edge in the graph to inspect its DOM path, confidence, weight breakdown, and evidence.</p>
-      </section>
+    <!-- Contextual Right Selection Detail Drawer -->
+    <aside class="selection-drawer" id="selection-drawer" aria-label="Selected node or edge details">
+      <div class="selection-header">
+        <span class="section-title" id="selection-title">Details</span>
+        <button class="btn btn-ghost" id="btn-selection-close" type="button" aria-label="Close details">&times;</button>
+      </div>
+      <div class="selection-body" id="inspector"></div>
     </aside>
   </main>
 
-  <div class="target-overlay" id="target-overlay" role="dialog" aria-modal="true" aria-label="Choose target website to scan">
-    <form class="target-card" id="target-form">
-      <div>
-        <h2>Stratum</h2>
-        <p class="target-subtitle">Enter any live webpage URL or local fixture path to scan its DOM, build the topology graph, cluster components, and extract reusable widgets.</p>
+  <!-- Clean Universal Landing / Target Input Screen -->
+  <div class="target-overlay" id="target-overlay" role="dialog" aria-modal="true" aria-label="Choose target web page, Windows app, or local file to scan">
+    <div class="landing-stack">
+      <form class="target-card" id="target-form">
+        <div class="landing-brand">
+          <span class="brand-mark brand-mark-lg" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <circle cx="6" cy="12" r="3" fill="#38bdf8"/>
+              <circle cx="17" cy="6" r="2.6" fill="#a78bfa"/>
+              <circle cx="17" cy="18" r="2.6" fill="#34d399"/>
+              <path d="M8.7 10.6L14.5 7.4M8.7 13.4L14.5 16.6M17 8.6V15.4" stroke="rgba(226,232,240,0.75)" stroke-width="1.6"/>
+            </svg>
+          </span>
+          <div>
+            <h2>Stratum</h2>
+            <p class="target-subtitle">Map any webpage, Windows desktop application, or local HTML file into a clustered UI topology graph, inspect signals, dissect vertical layers, and trace cross-cluster coupling.</p>
+          </div>
+        </div>
+
+        <div class="segmented segmented-full target-mode-switcher" role="tablist" aria-label="Target source kind">
+          <button type="button" role="tab" data-target-mode="web" aria-selected="true" class="active">Web URL</button>
+          <button type="button" role="tab" data-target-mode="desktop" aria-selected="false">Windows App</button>
+          <button type="button" role="tab" data-target-mode="local" aria-selected="false">Local File</button>
+        </div>
+
+        <!-- Web URL Panel -->
+        <div class="target-mode-panel" id="target-panel-web">
+          <input
+            id="target-input"
+            class="target-input"
+            type="text"
+            placeholder="https://books.toscrape.com"
+            autocomplete="off"
+            spellcheck="false"
+          >
+          <div class="preset-row">
+            <span class="preset-label">Presets</span>
+            <button type="button" class="preset-btn" data-preset="https://books.toscrape.com">books.toscrape.com</button>
+            <button type="button" class="preset-btn" data-preset="https://quotes.toscrape.com">quotes.toscrape.com</button>
+            <button type="button" class="preset-btn" data-preset="https://en.wikipedia.org/wiki/United_States">wikipedia US</button>
+          </div>
+        </div>
+
+        <!-- Windows App Panel -->
+        <div class="target-mode-panel" id="target-panel-desktop" hidden>
+          <div class="desktop-picker-row">
+            <select id="app-select" class="target-input target-select" aria-label="Select running Windows application">
+              <option value="">Click "Refresh Open Apps" to enumerate windows…</option>
+            </select>
+            <button type="button" class="btn btn-subtle" id="btn-refresh-apps">Refresh Open Apps</button>
+          </div>
+          <div class="desktop-hint" id="desktop-apps-hint">Enumerates visible top-level windows using Windows UI Automation (Calculator, Notepad, Explorer, etc.).</div>
+        </div>
+
+        <!-- Local File Panel -->
+        <div class="target-mode-panel" id="target-panel-local" hidden>
+          <input
+            id="target-local-input"
+            class="target-input"
+            type="text"
+            placeholder="fixtures/sample.html"
+            autocomplete="off"
+            spellcheck="false"
+          >
+          <div class="preset-row">
+            <span class="preset-label">Presets</span>
+            <button type="button" class="preset-btn" data-local-preset="fixtures/sample.html">fixtures/sample.html</button>
+            <button type="button" class="preset-btn" data-local-preset="fixtures/obfuscated.html">fixtures/obfuscated.html</button>
+          </div>
+        </div>
+
+        <div class="target-actions">
+          <button type="submit" class="btn btn-primary" id="btn-generate-graph">Generate Topology Graph</button>
+          <button type="button" class="btn btn-subtle" id="btn-load-last-scan" style="display:none">Load Last Scan</button>
+        </div>
+
+        <div class="target-status" id="target-status">
+          <span class="spinner spinner-accent"></span>
+          <span id="target-status-text">Scanning target UI &amp; building graph...</span>
+        </div>
+
+        <div class="target-error" id="target-error"></div>
+      </form>
+
+      <!-- Compact Visual Legend Card -->
+      <div class="landing-legend" aria-label="Graph visual legend">
+        <div class="legend-block">
+          <span class="legend-heading">Node Color</span>
+          <div class="legend-sample">
+            <span class="dot-cluster">
+              <i style="background:#38bdf8"></i>
+              <i style="background:#a78bfa"></i>
+              <i style="background:#34d399"></i>
+              <i style="background:#fbbf24"></i>
+            </span>
+            <span>Louvain community</span>
+          </div>
+        </div>
+
+        <div class="legend-block">
+          <span class="legend-heading">Node Size</span>
+          <div class="legend-sample">
+            <span class="size-scale">
+              <i style="width:6px;height:6px"></i>
+              <i style="width:10px;height:10px"></i>
+              <i style="width:15px;height:15px"></i>
+            </span>
+            <span>Connectivity degree</span>
+          </div>
+        </div>
+
+        <div class="legend-block legend-block-edges">
+          <span class="legend-heading">Edge Styles</span>
+          <div class="edge-sample-grid">
+            <span class="edge-sample"><i class="edge-line solid" style="--ec:#64748b"></i>DOM</span>
+            <span class="edge-sample"><i class="edge-line solid" style="--ec:#a78bfa"></i>Class</span>
+            <span class="edge-sample"><i class="edge-line dashed" style="--ec:#f97316"></i>Event</span>
+            <span class="edge-sample"><i class="edge-line dashed" style="--ec:#22c55e"></i>Data</span>
+            <span class="edge-sample"><i class="edge-line solid" style="--ec:#38bdf8"></i>Visual</span>
+          </div>
+        </div>
       </div>
-
-      <input
-        id="target-input"
-        class="target-input"
-        type="text"
-        placeholder="https://books.toscrape.com or fixtures/sample.html"
-        autocomplete="off"
-        spellcheck="false"
-      >
-
-      <div class="preset-row">
-        <span class="preset-label">Presets</span>
-        <button type="button" class="preset-btn" data-preset="https://books.toscrape.com">https://books.toscrape.com</button>
-        <button type="button" class="preset-btn" data-preset="https://quotes.toscrape.com/">https://quotes.toscrape.com/</button>
-        <button type="button" class="preset-btn" data-preset="fixtures/sample.html">fixtures/sample.html</button>
-      </div>
-
-      <div class="target-actions">
-        <button type="submit" class="btn btn-primary" id="btn-generate-graph">Generate Topology Graph</button>
-        <button type="button" class="btn" id="btn-load-last-scan" style="display:none">Load Last Scan</button>
-      </div>
-
-      <div class="target-status" id="target-status">
-        <span class="spinner" style="border-top-color:var(--accent)"></span>
-        <span id="target-status-text">Scanning webpage DOM &amp; scripts...</span>
-      </div>
-
-      <div class="target-error" id="target-error"></div>
-    </form>
+    </div>
   </div>
 
-  <script>
-    const CLUSTER_COLORS = [
-      '#38bdf8', // sky
-      '#a78bfa', // violet
-      '#34d399', // emerald
-      '#fbbf24', // amber
-      '#fb7185', // rose
-      '#2dd4bf', // teal
-      '#f97316', // orange
-      '#818cf8', // indigo
-      '#f472b6', // pink
-      '#a3e635'  // lime
-    ];
+  <!-- Slide-Over Component Workbench Drawer -->
+  <aside class="workbench-drawer" id="workbench-drawer" aria-label="Component Workbench"></aside>
 
-    const EDGE_COLORS = {
-      domParent: '#64748b',
-      classShare: '#a78bfa',
-      eventBinding: '#f97316',
-      dataBinding: '#22c55e',
-      visualNear: '#38bdf8'
-    };
-
-    const WEIGHT_DEFS = [
-      { key: 'domProximity', edgeType: 'domParent', label: 'w1 DOM Proximity' },
-      { key: 'classOverlap', edgeType: 'classShare', label: 'w2 Class Overlap' },
-      { key: 'eventReference', edgeType: 'eventBinding', label: 'w3 Event Ref' },
-      { key: 'dataBinding', edgeType: 'dataBinding', label: 'w4 Data Binding' },
-      { key: 'visualProximity', edgeType: 'visualNear', label: 'w5 Visual Near' }
-    ];
-
-    const ALWAYS_VISIBLE_EDGE_TYPES = new Set(['eventBinding', 'dataBinding']);
-
-    let cy = null;
-    let graphData = null;
-    let baseWeights = {};
-    let currentWeights = {};
-    let defaultMinEdgeWeight = 0.25;
-    let minEdgeWeight = 0.25;
-    let isLargeGraph = false;
-    let activeClusterId = null; // null === Overview (All)
-    let layoutMode = 'force'; // 'force' | 'tree'
-    let hoveredNodeId = null;
-    let selectedElementId = null;
-    let vaultItems = [];
-    let isExtracting = false;
-    let isScanningPage = false;
-    let currentScanTarget = null;
-    let extractMode = 'auto'; // 'auto' | 'static' | 'behavioral'
-    let sandboxModalEl = null;
-    let sandboxCanvasTheme = 'light'; // 'light' | 'dark'
-    const enabledEdgeTypes = new Set(Object.keys(EDGE_COLORS));
-
-    function getClusterColor(communityId) {
-      return CLUSTER_COLORS[Math.abs(Number(communityId) || 0) % CLUSTER_COLORS.length];
-    }
-
-    function escapeHtml(str) {
-      return String(str ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
-    }
-
-    function shortLabel(node) {
-      const raw = node.label || (node.attributes?.id ? `#${node.attributes.id}` : node.type);
-      return raw.length > 24 ? `${raw.slice(0, 22)}…` : raw;
-    }
-
-    function computeNodeSize(node) {
-      const hasId = Boolean(node.attributes?.id);
-      const hasListener = Array.isArray(node.eventListeners) && node.eventListeners.length > 0;
-      if (hasId && hasListener) return 42;
-      if (hasId) return 36;
-      if (hasListener) return 32;
-      return 28;
-    }
-
-    function computeWeightedEdge(signals, weights) {
-      let total = 0;
-      let dominantType = 'domParent';
-      let best = -1;
-      const contributions = {};
-
-      for (const def of WEIGHT_DEFS) {
-        const raw = Number(signals?.[def.key] || 0);
-        const w = Number(weights[def.key] || 0);
-        const contrib = raw * w;
-        contributions[def.edgeType] = contrib;
-        total += contrib;
-        if (contrib > best) {
-          best = contrib;
-          dominantType = def.edgeType;
-        }
-      }
-
-      return {
-        weight: Math.round(total * 10000) / 10000,
-        dominantType,
-        contributions
-      };
-    }
-
-    function showError(message) {
-      const banner = document.getElementById('error-banner');
-      banner.style.display = 'block';
-      banner.innerHTML = message;
-    }
-
-    function renderStats() {
-      const pills = document.getElementById('stat-pills');
-      const m = graphData.meta;
-      pills.innerHTML = `
-        <span class="pill">Nodes: <strong>${m.nodeCount}</strong></span>
-        <span class="pill">Edges: <strong>${m.edgeCount}</strong></span>
-        <span class="pill">Clusters: <strong>${m.communityCount}</strong></span>
-        <span class="pill">Modularity: <strong>${m.modularity}</strong></span>
-        <span class="pill">Pruned: <strong>${Number(m.preFilter?.savingsPct ?? 0).toFixed(1)}%</strong></span>
-        ${isLargeGraph ? '<span class="pill" title="Large graph mode (>250 nodes): cose animation disabled, default min weight 0.35"><strong>Large graph mode</strong></span>' : ''}
-      `;
-    }
-
-    function renderClusterTabs() {
-      const tabbar = document.getElementById('cluster-tabs');
-      tabbar.innerHTML = '';
-
-      const overviewBtn = document.createElement('button');
-      overviewBtn.type = 'button';
-      overviewBtn.className = 'tab-btn';
-      overviewBtn.dataset.clusterTab = 'all';
-      overviewBtn.style.setProperty('--tab-accent', '#38bdf8');
-      overviewBtn.innerHTML = `Overview (All) <span style="color:var(--muted)">(${graphData.meta.nodeCount})</span>`;
-      overviewBtn.addEventListener('click', () => selectClusterTab(null));
-      tabbar.appendChild(overviewBtn);
-
-      const orderedClusters = [...graphData.clusters].sort((a, b) => a.id - b.id);
-      for (const cluster of orderedClusters) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'tab-btn';
-        btn.dataset.clusterTab = String(cluster.id);
-        const color = getClusterColor(cluster.id);
-        const rootText = cluster.roots?.[0] || `Cluster ${cluster.id}`;
-        btn.style.setProperty('--tab-accent', color);
-        btn.innerHTML = `
-          <span class="swatch" style="background:${color}"></span>
-          <span>C${cluster.id} · ${escapeHtml(rootText)} (${cluster.size})</span>
-        `;
-        btn.addEventListener('click', () => selectClusterTab(cluster.id));
-        tabbar.appendChild(btn);
-      }
-
-      syncActiveTabButton();
-    }
-
-    function syncActiveTabButton() {
-      document.querySelectorAll('#cluster-tabs .tab-btn').forEach((btn) => {
-        const target = activeClusterId === null ? 'all' : String(activeClusterId);
-        btn.classList.toggle('active', btn.dataset.clusterTab === target);
-      });
-      const extractBtn = document.getElementById('btn-extract-cluster');
-      if (extractBtn) {
-        extractBtn.style.display = activeClusterId === null ? 'none' : 'inline-flex';
-      }
-    }
-
-    const API_UNREACHABLE_MSG =
-      'API server not reachable on this port — run npm start and open http://localhost:3234/src/viewer/';
-
-    async function fetchJsonSafe(url, options = {}) {
-      const res = await fetch(url, options);
-      const contentType = (res.headers.get('content-type') || '').toLowerCase();
-      const raw = await res.text();
-      if (!contentType.includes('application/json')) {
-        throw new Error(API_UNREACHABLE_MSG);
-      }
-      let data;
-      try {
-        data = raw ? JSON.parse(raw) : {};
-      } catch {
-        throw new Error(API_UNREACHABLE_MSG);
-      }
-      if (!res.ok) {
-        throw new Error(data.error || `HTTP ${res.status}`);
-      }
-      return data;
-    }
-
-    function showToast(message, durationMs = 2600) {
-      const existing = document.querySelector('.toast');
-      if (existing) existing.remove();
-      const el = document.createElement('div');
-      el.className = 'toast';
-      el.textContent = message;
-      document.body.appendChild(el);
-      setTimeout(() => el.remove(), durationMs);
-    }
-
-    async function copyText(text, successMsg = 'Copied to clipboard') {
-      try {
-        await navigator.clipboard.writeText(text);
-        showToast(successMsg);
-      } catch {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        ta.remove();
-        showToast(successMsg);
-      }
-    }
-
-    function slugifyClient(value) {
-      return String(value || '')
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '');
-    }
-
-    function buildDynamicSlug(clusterId) {
-      const meta = graphData?.meta || {};
-      const src = meta.sourceUrl || meta.source || '';
-      if (!src || src.toLowerCase().endsWith('.json')) {
-        // Let server.js resolve the real hostname from output/topology.json
-        return undefined;
-      }
-
-      let sitePrefix = '';
-      if (/^https?:\/\//i.test(src)) {
-        try {
-          const host = new URL(src).hostname.replace(/^www\./i, '');
-          const parts = host.split('.').filter(Boolean);
-          sitePrefix = slugifyClient(parts.length > 2 ? parts.slice(0, -1).join('-') : parts[0]);
-        } catch {
-          sitePrefix = '';
-        }
-      } else {
-        const fileName = src.split(/[\\/]/).pop() || '';
-        sitePrefix = slugifyClient(fileName.replace(/\.[^.]+$/, ''));
-      }
-
-      const cluster = (graphData?.clusters || []).find((c) => Number(c.id) === Number(clusterId));
-      const rawRoot = cluster?.roots?.[0] || `cluster-${clusterId}`;
-      const shortRoot = rawRoot.split('.')[0].replace(/^#/, '');
-      return slugifyClient([sitePrefix, `c${clusterId}`, shortRoot].filter(Boolean).join('-'));
-    }
-
-    function getBundlePath(item) {
-      const relBundle = item.files?.bundle || 'dist/widget.bundle.js';
-      return `/vault/${item.slug}/${relBundle.replace(/^\/+/, '')}`;
-    }
-
-    function buildEmbedSnippet(item) {
-      const tagName = item.tagName || `stratum-${item.slug}`;
-      const bundleUrl = `${window.location.origin}${getBundlePath(item)}`;
-      return `<script src="${bundleUrl}"><\/script>\n<${tagName}></${tagName}>`;
-    }
-
-    function buildSandboxSrcDoc(item, theme) {
-      const tagName = item.tagName || `stratum-${item.slug}`;
-      const bundleUrl = `${window.location.origin}${getBundlePath(item)}?t=${Date.now()}`;
-      const bg = theme === 'dark' ? '#0f172a' : '#f8fafc';
-      const fg = theme === 'dark' ? '#e2e8f0' : '#0f172a';
-      return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <style>
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      padding: 24px;
-      min-height: 100vh;
-      background-color: ${bg};
-      color: ${fg};
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    }
-  </style>
-</head>
-<body>
-  <script src="${bundleUrl}"><\/script>
-  <${tagName}></${tagName}>
-</body>
-</html>`;
-    }
-
-    let activeSandboxSlug = null;
-
-    function unmountSandboxModal() {
-      if (sandboxModalEl) {
-        const iframe = sandboxModalEl.querySelector('iframe');
-        if (iframe) {
-          iframe.srcdoc = '';
-          iframe.remove();
-        }
-        sandboxModalEl.remove();
-        sandboxModalEl = null;
-      }
-      activeSandboxSlug = null;
-    }
-
-    async function openSandboxModal(item) {
-      unmountSandboxModal();
-      const slug = item.slug;
-      activeSandboxSlug = slug;
-      const tagName = item.tagName || `stratum-${slug}`;
-      const confidence = item.confidence || 'static';
-      const paths = item.paths || {
-        markup: `/vault/${slug}/${(item.files?.markup || 'source/markup.html').replace(/^\/+/, '')}`,
-        styles: `/vault/${slug}/${(item.files?.styles || 'source/styles.css').replace(/^\/+/, '')}`,
-        behavior: `/vault/${slug}/${(item.files?.behavior || 'source/behavior.js').replace(/^\/+/, '')}`,
-        bundle: getBundlePath(item),
-        ...(item.files?.trace ? { trace: `/vault/${slug}/${item.files.trace.replace(/^\/+/, '')}` } : {})
-      };
-      const embedSnippet = buildEmbedSnippet(item);
-      const verification = item.verification || null;
-      const replayBadgeHtml = verification
-        ? `<span class="badge replay-score">${verification.passedSteps}/${verification.totalSteps} steps matched (${Math.round((verification.matchRate || 0) * 100)}%)</span>`
-        : '';
-      const canReextract =
-        (item.clusterId !== undefined && item.clusterId !== null) ||
-        Boolean(item.sourceUrl && item.rootSelector);
-
-      const backdrop = document.createElement('div');
-      backdrop.className = 'sandbox-backdrop';
-      backdrop.innerHTML = `
-        <div class="sandbox-modal" role="dialog" aria-modal="true" aria-label="Sandbox preview for ${escapeHtml(tagName)}">
-          <div class="sandbox-header">
-            <div class="sandbox-title-group">
-              <span class="sandbox-title">&lt;${escapeHtml(tagName)}&gt;</span>
-              <span class="badge ${escapeHtml(confidence)}">${escapeHtml(confidence)}</span>
-              ${replayBadgeHtml}
-              ${item.nodeCount !== null && item.nodeCount !== undefined ? `<span class="badge">${item.nodeCount} nodes</span>` : ''}
-              ${item.sourceUrl ? `<span class="badge" title="${escapeHtml(item.sourceUrl)}">${escapeHtml(String(item.sourceUrl).slice(0, 42))}</span>` : ''}
-            </div>
-            <div class="sandbox-actions">
-              <div class="segmented" role="group" aria-label="Extraction mode">
-                <button type="button" data-extract-mode="auto" class="${extractMode === 'auto' ? 'active' : ''}">Auto</button>
-                <button type="button" data-extract-mode="static" class="${extractMode === 'static' ? 'active' : ''}">Static</button>
-                <button type="button" data-extract-mode="behavioral" class="${extractMode === 'behavioral' ? 'active' : ''}">Behavioral</button>
-              </div>
-              ${canReextract ? `<button type="button" class="btn btn-primary" data-action="reextract">Re-extract</button>` : ''}
-              <div class="segmented" role="group" aria-label="Sandbox canvas theme">
-                <button type="button" data-canvas-theme="light" class="${sandboxCanvasTheme === 'light' ? 'active' : ''}">Light</button>
-                <button type="button" data-canvas-theme="dark" class="${sandboxCanvasTheme === 'dark' ? 'active' : ''}">Dark</button>
-              </div>
-              <button type="button" class="btn" data-action="copy-embed">Copy Embed Snippet</button>
-              <button type="button" class="btn" data-action="close-modal">Close &times;</button>
-            </div>
-          </div>
-          <div class="sandbox-tabs">
-            <button type="button" class="sandbox-tab active" data-sandbox-tab="preview">Live Preview</button>
-            <button type="button" class="sandbox-tab" data-sandbox-tab="html">HTML</button>
-            <button type="button" class="sandbox-tab" data-sandbox-tab="css">CSS</button>
-            <button type="button" class="sandbox-tab" data-sandbox-tab="js">JS</button>
-            <button type="button" class="sandbox-tab" data-sandbox-tab="trace">Trace</button>
-            <button type="button" class="sandbox-tab" data-sandbox-tab="embed">Embed</button>
-          </div>
-          <div class="sandbox-body" id="sandbox-body"></div>
-        </div>
-      `;
-
-      document.body.appendChild(backdrop);
-      sandboxModalEl = backdrop;
-
-      const bodyEl = backdrop.querySelector('#sandbox-body');
-      const sourceCache = { html: null, css: null, js: null, trace: null };
-      let currentTab = 'preview';
-
-      async function loadSource(kind, url) {
-        if (sourceCache[kind] !== null) return sourceCache[kind];
-        const res = await fetch(`${url}?v=${Date.now()}`, { cache: 'no-store' });
-        if (!res.ok) throw new Error(`HTTP ${res.status} loading ${url}`);
-        const text = await res.text();
-        sourceCache[kind] = text;
-        return text;
-      }
-
-      async function renderSandboxTab(tab) {
-        currentTab = tab;
-        backdrop.querySelectorAll('.sandbox-tab').forEach((btn) => {
-          btn.classList.toggle('active', btn.dataset.sandboxTab === tab);
-        });
-
-        if (tab === 'preview') {
-          const iframe = document.createElement('iframe');
-          iframe.className = 'sandbox-iframe';
-          iframe.setAttribute('sandbox', 'allow-scripts');
-          iframe.setAttribute('title', `Live sandbox preview for ${tagName}`);
-          iframe.srcdoc = buildSandboxSrcDoc(item, sandboxCanvasTheme);
-          bodyEl.innerHTML = '';
-          bodyEl.appendChild(iframe);
-          return;
-        }
-
-        if (tab === 'embed') {
-          bodyEl.innerHTML = `
-            <div class="sandbox-code-wrap">
-              <div class="section-header">
-                <span class="section-title">Drop-In Embed Snippet</span>
-                <button type="button" class="btn" id="sandbox-copy-snippet">Copy Snippet</button>
-              </div>
-              <pre class="sandbox-code">${escapeHtml(embedSnippet)}</pre>
-              <div class="field">
-                <div class="field-label">Manifest Metadata</div>
-                <dl class="kv-list">
-                  <dt>slug</dt><dd>${escapeHtml(slug)}</dd>
-                  <dt>clusterId</dt><dd>${escapeHtml(item.clusterId ?? '—')}</dd>
-                  <dt>extractorMode</dt><dd>${escapeHtml(item.extractorMode || 'static')}</dd>
-                  <dt>confidence</dt><dd><span class="badge ${escapeHtml(confidence)}">${escapeHtml(confidence)}</span></dd>
-                  ${verification ? `<dt>replayScore</dt><dd>${verification.passedSteps}/${verification.totalSteps} steps matched (${Math.round((verification.matchRate || 0) * 100)}%)</dd>` : ''}
-                  <dt>cssRules</dt><dd>${escapeHtml(item.stats?.cssRules ?? '—')}</dd>
-                  <dt>customProperties</dt><dd>${escapeHtml(item.stats?.customProperties ?? '—')}</dd>
-                  <dt>jsStatements</dt><dd>${escapeHtml(item.stats?.jsStatements ?? '—')}</dd>
-                  <dt>createdAt</dt><dd>${escapeHtml(item.createdAt || '—')}</dd>
-                </dl>
-              </div>
-            </div>
-          `;
-          bodyEl.querySelector('#sandbox-copy-snippet').addEventListener('click', () => {
-            copyText(embedSnippet, 'Embed snippet copied');
-          });
-          return;
-        }
-
-        if (tab === 'trace') {
-          const traceUrl = paths.trace || `/vault/${slug}/trace.json`;
-          bodyEl.innerHTML = `<div class="sandbox-code-wrap"><div class="empty-hint">Loading trace.json...</div></div>`;
-          try {
-            const raw = await loadSource('trace', traceUrl);
-            if (currentTab !== 'trace' || !sandboxModalEl) return;
-            let formatted = raw;
-            try {
-              formatted = JSON.stringify(JSON.parse(raw), null, 2);
-            } catch {
-              // keep raw
-            }
-            bodyEl.innerHTML = `
-              <div class="sandbox-code-wrap">
-                <div class="section-header">
-                  <span class="section-title">trace.json ${verification ? `— ${verification.passedSteps}/${verification.totalSteps} steps matched` : ''}</span>
-                  <button type="button" class="btn" id="sandbox-copy-source">Copy JSON</button>
-                </div>
-                <pre class="sandbox-code">${escapeHtml(formatted)}</pre>
-              </div>
-            `;
-            bodyEl.querySelector('#sandbox-copy-source').addEventListener('click', () => {
-              copyText(formatted, 'trace.json copied');
-            });
-          } catch {
-            bodyEl.innerHTML = `<div class="sandbox-code-wrap"><p class="empty-hint">No <code>trace.json</code> recorded for this widget (extracted in <strong>${escapeHtml(item.extractorMode || 'static')}</strong> mode). Switch mode to <strong>Behavioral</strong> and click <strong>Re-extract</strong> to record a behavioral trace.</p></div>`;
-          }
-          return;
-        }
-
-        const urlMap = { html: paths.markup, css: paths.styles, js: paths.behavior };
-        const labelMap = { html: 'source/markup.html', css: 'source/styles.css', js: 'source/behavior.js' };
-        bodyEl.innerHTML = `<div class="sandbox-code-wrap"><div class="empty-hint">Loading ${escapeHtml(labelMap[tab])}...</div></div>`;
-        try {
-          const text = await loadSource(tab, urlMap[tab]);
-          if (currentTab !== tab || !sandboxModalEl) return;
-          bodyEl.innerHTML = `
-            <div class="sandbox-code-wrap">
-              <div class="section-header">
-                <span class="section-title">${escapeHtml(labelMap[tab])}</span>
-                <button type="button" class="btn" id="sandbox-copy-source">Copy ${tab.toUpperCase()}</button>
-              </div>
-              <pre class="sandbox-code">${escapeHtml(text)}</pre>
-            </div>
-          `;
-          bodyEl.querySelector('#sandbox-copy-source').addEventListener('click', () => {
-            copyText(text, `${tab.toUpperCase()} copied`);
-          });
-        } catch (err) {
-          bodyEl.innerHTML = `<div class="sandbox-error">Failed to load ${escapeHtml(labelMap[tab])}: ${escapeHtml(err.message)}</div>`;
-        }
-      }
-
-      backdrop.addEventListener('click', (evt) => {
-        if (evt.target === backdrop) unmountSandboxModal();
-      });
-      backdrop.querySelector('[data-action="close-modal"]').addEventListener('click', unmountSandboxModal);
-      backdrop.querySelector('[data-action="copy-embed"]').addEventListener('click', () => {
-        copyText(embedSnippet, 'Embed snippet copied');
-      });
-      backdrop.querySelectorAll('.sandbox-tab').forEach((btn) => {
-        btn.addEventListener('click', () => renderSandboxTab(btn.dataset.sandboxTab));
-      });
-      backdrop.querySelectorAll('[data-canvas-theme]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          sandboxCanvasTheme = btn.dataset.canvasTheme;
-          backdrop.querySelectorAll('[data-canvas-theme]').forEach((b) => {
-            b.classList.toggle('active', b.dataset.canvasTheme === sandboxCanvasTheme);
-          });
-          if (currentTab === 'preview') renderSandboxTab('preview');
-        });
-      });
-      backdrop.querySelectorAll('[data-extract-mode]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          extractMode = btn.dataset.extractMode;
-          backdrop.querySelectorAll('[data-extract-mode]').forEach((b) => {
-            b.classList.toggle('active', b.dataset.extractMode === extractMode);
-          });
-          document.querySelectorAll('[data-sidebar-mode]').forEach((b) => {
-            b.classList.toggle('active', b.dataset.sidebarMode === extractMode);
-          });
-        });
-      });
-      const reextractBtn = backdrop.querySelector('[data-action="reextract"]');
-      if (reextractBtn) {
-        reextractBtn.addEventListener('click', async () => {
-          reextractBtn.disabled = true;
-          reextractBtn.innerHTML = '<span class="spinner"></span> Extracting…';
-          // Clear previous iframe & code tab contents while re-extracting
-          sourceCache.html = null;
-          sourceCache.css = null;
-          sourceCache.js = null;
-          sourceCache.trace = null;
-          const oldIframe = bodyEl.querySelector('iframe');
-          if (oldIframe) oldIframe.srcdoc = '';
-          bodyEl.innerHTML = `<div class="sandbox-code-wrap"><div class="empty-hint"><span class="spinner" style="border-top-color:var(--accent);vertical-align:middle;margin-right:8px"></span>Re-extracting &lt;${escapeHtml(tagName)}&gt; in <strong>${escapeHtml(extractMode)}</strong> mode…</div></div>`;
-          try {
-            const payloadBody = {
-              mode: extractMode,
-              slug
-            };
-            if (item.clusterId !== undefined && item.clusterId !== null) {
-              payloadBody.clusterId = item.clusterId;
-            }
-            if (item.sourceUrl) payloadBody.source = item.sourceUrl;
-            if (item.rootSelector) payloadBody.rootSelector = item.rootSelector;
-
-            const payload = await fetchJsonSafe('/api/extract', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(payloadBody)
-            });
-            await refreshVault();
-            openSandboxModal({ ...payload.manifest, paths: payload.paths });
-            showToast(`Re-extracted (${payload.modeUsed}): ${payload.manifest.confidence}`);
-          } catch (err) {
-            showToast(`Re-extract failed: ${err.message}`, 4800);
-            reextractBtn.disabled = false;
-            reextractBtn.textContent = 'Re-extract';
-          }
-        });
-      }
-
-      renderSandboxTab('preview');
-    }
-
-    async function refreshVault() {
-      const btn = document.getElementById('btn-vault');
-      const dropdown = document.getElementById('vault-dropdown');
-      let vaultError = null;
-      try {
-        const data = await fetchJsonSafe('/api/vault', { cache: 'no-store' });
-        vaultItems = Array.isArray(data.items) ? data.items : [];
-      } catch (err) {
-        vaultItems = [];
-        vaultError = err.message;
-      }
-
-      if (btn) btn.textContent = `Vault (${vaultItems.length})`;
-      if (!dropdown) return;
-
-      if (vaultError) {
-        dropdown.innerHTML = `<div class="vault-empty">${escapeHtml(vaultError)}</div>`;
-        return;
-      }
-
-      if (vaultItems.length === 0) {
-        dropdown.innerHTML = `<div class="vault-empty">No extracted widgets yet. Open a cluster tab and click <strong>Extract &amp; Sandbox</strong>.</div>`;
-        return;
-      }
-
-      dropdown.innerHTML = '';
-      for (const item of vaultItems) {
-        const wrapper = document.createElement('div');
-        wrapper.className = 'vault-item-row';
-
-        const row = document.createElement('button');
-        row.type = 'button';
-        row.className = 'vault-item';
-        const tagName = item.tagName || `stratum-${item.slug}`;
-        const dateText = item.createdAt ? new Date(item.createdAt).toLocaleString() : '';
-        const vText = item.verification
-          ? ` · ${item.verification.passedSteps}/${item.verification.totalSteps} matched`
-          : '';
-        const metaLeft = item.clusterId !== null && item.clusterId !== undefined
-          ? `C${escapeHtml(item.clusterId)} · ${item.nodeCount ?? 0} nodes`
-          : `${escapeHtml(item.extractorMode || 'behavioral')}${vText}`;
-        row.innerHTML = `
-          <div class="vault-item-top">
-            <span>&lt;${escapeHtml(tagName)}&gt;</span>
-            <span class="badge ${escapeHtml(item.confidence || 'static')}">${escapeHtml(item.confidence || 'static')}</span>
-          </div>
-          <div class="vault-item-meta">${metaLeft} · ${escapeHtml(dateText)}</div>
-        `;
-        row.addEventListener('click', () => {
-          dropdown.classList.remove('open');
-          openSandboxModal(item);
-        });
-
-        const delBtn = document.createElement('button');
-        delBtn.type = 'button';
-        delBtn.className = 'vault-item-del';
-        delBtn.title = `Delete ${item.slug}`;
-        delBtn.setAttribute('aria-label', `Delete ${item.slug}`);
-        delBtn.innerHTML = '&times;';
-        delBtn.addEventListener('click', async (evt) => {
-          evt.stopPropagation();
-          delBtn.disabled = true;
-          try {
-            await fetchJsonSafe(`/api/vault/${encodeURIComponent(item.slug)}`, { method: 'DELETE' });
-            if (activeSandboxSlug === item.slug) {
-              unmountSandboxModal();
-            }
-            await refreshVault();
-            showToast(`Deleted <${tagName}>`);
-          } catch (err) {
-            delBtn.disabled = false;
-            showToast(`Delete failed: ${err.message}`, 4000);
-          }
-        });
-
-        wrapper.appendChild(row);
-        wrapper.appendChild(delBtn);
-        dropdown.appendChild(wrapper);
-      }
-    }
-
-    async function triggerExtractActiveCluster() {
-      if (activeClusterId === null || isExtracting) return;
-      // Clear any previous sandbox modal/iframe/tabs before extraction starts
-      unmountSandboxModal();
-      isExtracting = true;
-      const topBtn = document.getElementById('btn-extract-cluster');
-      const sideBtn = document.getElementById('btn-sidebar-extract');
-      const setBusy = (busy) => {
-        for (const btn of [topBtn, sideBtn]) {
-          if (!btn) continue;
-          btn.disabled = busy;
-          btn.innerHTML = busy
-            ? '<span class="spinner"></span> Extracting…'
-            : 'Extract &amp; Sandbox';
-        }
-      };
-
-      setBusy(true);
-      try {
-        const dynamicSlug = buildDynamicSlug(activeClusterId);
-        const bodyPayload = {
-          clusterId: activeClusterId,
-          mode: extractMode,
-          ...(dynamicSlug ? { slug: dynamicSlug } : {}),
-          ...(currentScanTarget && !String(currentScanTarget).toLowerCase().endsWith('.json')
-            ? { source: currentScanTarget }
-            : {})
-        };
-        const payload = await fetchJsonSafe('/api/extract', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(bodyPayload)
-        });
-        await refreshVault();
-        openSandboxModal({ ...payload.manifest, paths: payload.paths });
-        showToast(`Extracted <${payload.manifest.tagName}> (${payload.modeUsed})`);
-      } catch (err) {
-        showToast(`Extract failed: ${err.message}`, 4800);
-        console.error('Extraction failed:', err);
-      } finally {
-        isExtracting = false;
-        setBusy(false);
-      }
-    }
-
-    function renderEdgeLegend() {
-      const edgeLegend = document.getElementById('edge-legend');
-      edgeLegend.innerHTML = '';
-      for (const [edgeType, color] of Object.entries(EDGE_COLORS)) {
-        const chip = document.createElement('button');
-        chip.type = 'button';
-        chip.className = `legend-chip ${enabledEdgeTypes.has(edgeType) ? 'active' : 'dimmed'}`;
-        chip.dataset.edgeType = edgeType;
-        chip.innerHTML = `
-          <span class="line-swatch" style="background:${color}"></span>
-          <span>${edgeType}</span>
-        `;
-        chip.addEventListener('click', () => {
-          if (enabledEdgeTypes.has(edgeType)) {
-            enabledEdgeTypes.delete(edgeType);
-            chip.classList.remove('active');
-            chip.classList.add('dimmed');
-          } else {
-            enabledEdgeTypes.add(edgeType);
-            chip.classList.add('active');
-            chip.classList.remove('dimmed');
-          }
-          applyFilters();
-        });
-        edgeLegend.appendChild(chip);
-      }
-    }
-
-    function renderSliders() {
-      const container = document.getElementById('weight-sliders');
-      container.innerHTML = '';
-
-      for (const def of WEIGHT_DEFS) {
-        const val = Number(currentWeights[def.key] ?? 0);
-        const row = document.createElement('div');
-        row.className = 'slider-row';
-        row.innerHTML = `
-          <label for="slider-${def.key}">${def.label}</label>
-          <input id="slider-${def.key}" type="range" min="0" max="1" step="0.05" value="${val}">
-          <span class="slider-val" id="val-${def.key}">${val.toFixed(2)}</span>
-        `;
-        const input = row.querySelector('input');
-        const label = row.querySelector('.slider-val');
-        input.addEventListener('input', () => {
-          const next = Number(input.value);
-          currentWeights[def.key] = next;
-          label.textContent = next.toFixed(2);
-          reweightEdges();
-        });
-        container.appendChild(row);
-      }
-    }
-
-    function reweightEdges() {
-      if (!cy) return;
-      cy.batch(() => {
-        cy.edges().forEach((edge) => {
-          const signals = edge.data('signals');
-          if (!signals) return;
-          const { weight, dominantType, contributions } = computeWeightedEdge(signals, currentWeights);
-          edge.data('weight', weight);
-          edge.data('type', dominantType);
-          edge.data('edgeColor', EDGE_COLORS[dominantType] || '#64748b');
-          edge.data('contributions', contributions);
-        });
-      });
-      applyFilters();
-
-      const selectedEdge = cy.edges(':selected');
-      if (selectedEdge.length === 1) {
-        inspectEdge(selectedEdge[0]);
-      }
-    }
-
-    function isEdgePassingFilter(edge) {
-      const edgeType = edge.data('type');
-      const weight = Number(edge.data('weight'));
-      if (!enabledEdgeTypes.has(edgeType)) return false;
-      const isKeyEdge = ALWAYS_VISIBLE_EDGE_TYPES.has(edgeType);
-      return weight > 0 && (isKeyEdge || weight >= minEdgeWeight);
-    }
-
-    function applyFilters() {
-      if (!cy) return;
-      syncActiveTabButton();
-
-      const focusId = hoveredNodeId || selectedElementId;
-      const focusEle = focusId ? cy.getElementById(focusId) : null;
-      const focusNode = focusEle && focusEle.length === 1 && focusEle.isNode() ? focusEle : null;
-      const connectedEdgeIds = new Set();
-      const connectedNodeIds = new Set();
-
-      if (focusNode) {
-        connectedNodeIds.add(focusNode.id());
-        focusNode.connectedEdges().forEach((e) => {
-          if (activeClusterId !== null && (e.data('sourceCommunity') !== activeClusterId || e.data('targetCommunity') !== activeClusterId)) {
-            return;
-          }
-          if (!isEdgePassingFilter(e)) return;
-          connectedEdgeIds.add(e.id());
-          connectedNodeIds.add(e.source().id());
-          connectedNodeIds.add(e.target().id());
-        });
-      }
-
-      let shownEdges = 0;
-      let eligibleTotal = 0;
-
-      cy.batch(() => {
-        cy.nodes().forEach((node) => {
-          const inTab = activeClusterId === null || node.data('community') === activeClusterId;
-          if (!inTab) {
-            node.style('display', 'none');
-            return;
-          }
-          node.style('display', 'element');
-          if (focusNode) {
-            node.style('opacity', connectedNodeIds.has(node.id()) ? 1 : 0.22);
-          } else {
-            node.style('opacity', 1);
-          }
-        });
-
-        cy.edges().forEach((edge) => {
-          const inTab =
-            activeClusterId === null ||
-            (edge.data('sourceCommunity') === activeClusterId &&
-              edge.data('targetCommunity') === activeClusterId);
-          if (!inTab) {
-            edge.style('display', 'none');
-            return;
-          }
-
-          eligibleTotal += 1;
-          if (!isEdgePassingFilter(edge)) {
-            edge.style('display', 'none');
-            return;
-          }
-
-          shownEdges += 1;
-          edge.style('display', 'element');
-
-          const isKeyEdge = ALWAYS_VISIBLE_EDGE_TYPES.has(edge.data('type'));
-          const isCross = Boolean(edge.data('crossCluster'));
-
-          if (focusNode) {
-            if (connectedEdgeIds.has(edge.id())) {
-              edge.style('opacity', 0.95);
-            } else {
-              edge.style('opacity', 0.05);
-            }
-          } else if (activeClusterId === null) {
-            if (isCross) {
-              edge.style('opacity', isKeyEdge ? 0.55 : 0.12);
-            } else {
-              edge.style('opacity', isKeyEdge ? 0.92 : 0.52);
-            }
-          } else {
-            edge.style('opacity', isKeyEdge ? 0.95 : 0.68);
-          }
-        });
-      });
-
-      const counter = document.getElementById('visible-edge-count');
-      if (counter) counter.textContent = `${shownEdges} / ${eligibleTotal}`;
-    }
-
-    function getClusterRoots(clusterId) {
-      const clusterNodes = cy.nodes().filter((n) => n.data('community') === clusterId);
-      const idSet = new Set(clusterNodes.map((n) => n.id()));
-      const roots = clusterNodes.filter((n) => {
-        const pid = n.data('domParentId');
-        return !pid || !idSet.has(pid);
-      });
-      return roots.length > 0 ? roots : clusterNodes.slice(0, 1);
-    }
-
-    function computeIslandPositions(clusters, useTreeInside) {
-      // Generous radius per cluster island proportional to sqrt(size)
-      const islands = clusters.map((cluster) => ({
-        cluster,
-        radius: Math.max(120, Math.sqrt(Math.max(cluster.size, 1)) * 42)
-      }));
-
-      // Arrange islands on a balanced grid with guaranteed non-overlapping padding
-      const count = islands.length;
-      const cols = Math.max(1, Math.ceil(Math.sqrt(count)));
-      const rows = Math.max(1, Math.ceil(count / cols));
-      const maxRadius = islands.reduce((m, it) => Math.max(m, it.radius), 140);
-      const cellSpan = maxRadius * 2 + 220;
-
-      const positions = new Map();
-
-      islands.forEach((island, idx) => {
-        const row = Math.floor(idx / cols);
-        const col = idx % cols;
-        const cx = (col - (cols - 1) / 2) * cellSpan;
-        const cyPos = (row - (rows - 1) / 2) * cellSpan;
-
-        const memberIds = island.cluster.nodeIds || [];
-        const memberSet = new Set(memberIds);
-
-        if (useTreeInside) {
-          // Local BFS depth layers top-to-bottom within this island
-          const childrenMap = new Map();
-          const roots = [];
-          for (const id of memberIds) {
-            const node = cy.getElementById(id);
-            const pid = node.data('domParentId');
-            if (!pid || !memberSet.has(pid)) {
-              roots.push(id);
-            } else {
-              if (!childrenMap.has(pid)) childrenMap.set(pid, []);
-              childrenMap.get(pid).push(id);
-            }
-          }
-
-          const depthLevels = [];
-          const visited = new Set();
-          const queue = roots.map((id) => ({ id, depth: 0 }));
-          while (queue.length > 0) {
-            const { id, depth } = queue.shift();
-            if (visited.has(id)) continue;
-            visited.add(id);
-            if (!depthLevels[depth]) depthLevels[depth] = [];
-            depthLevels[depth].push(id);
-            const kids = childrenMap.get(id) || [];
-            for (const kid of kids) {
-              if (!visited.has(kid)) queue.push({ id: kid, depth: depth + 1 });
-            }
-          }
-          for (const id of memberIds) {
-            if (!visited.has(id)) {
-              const last = Math.max(0, depthLevels.length - 1);
-              if (!depthLevels[last]) depthLevels[last] = [];
-              depthLevels[last].push(id);
-            }
-          }
-
-          const vGap = 76;
-          const totalHeight = Math.max(1, depthLevels.length - 1) * vGap;
-          depthLevels.forEach((levelIds, depth) => {
-            const maxWidth = island.radius * 1.9;
-            const hGap = levelIds.length > 1 ? Math.min(72, Math.max(46, maxWidth / levelIds.length)) : 0;
-            const y = cyPos - totalHeight / 2 + depth * vGap;
-            levelIds.forEach((id, i) => {
-              const x = cx + (i - (levelIds.length - 1) / 2) * hGap;
-              positions.set(id, { x, y });
-            });
-          });
-        } else {
-          // Local concentric golden-angle spiral so islands are crisp and never overlap
-          const stepRadius = Math.max(48, island.radius / Math.sqrt(Math.max(memberIds.length, 1)));
-          const ordered = [...memberIds].sort((a, b) => {
-            const na = cy.getElementById(a);
-            const nb = cy.getElementById(b);
-            return (nb.data('size') || 28) - (na.data('size') || 28);
-          });
-
-          ordered.forEach((id, i) => {
-            if (i === 0) {
-              positions.set(id, { x: cx, y: cyPos });
-              return;
-            }
-            const angle = i * 2.399963229728653; // golden angle
-            const r = Math.min(island.radius * 0.96, stepRadius * Math.sqrt(i));
-            positions.set(id, {
-              x: cx + Math.cos(angle) * r,
-              y: cyPos + Math.sin(angle) * r
-            });
-          });
-        }
-      });
-
-      return positions;
-    }
-
-    function runLayout() {
-      if (!cy || !graphData) return;
-
-      if (activeClusterId === null) {
-        // Overview (All): physically separate every cluster into its own non-overlapping island
-        const positions = computeIslandPositions(graphData.clusters || [], layoutMode === 'tree');
-        cy.batch(() => {
-          cy.nodes().forEach((node) => {
-            const pos = positions.get(node.id());
-            if (pos) node.position(pos);
-          });
-        });
-        cy.fit(cy.nodes(':visible'), 70);
-        return;
-      }
-
-      // Single-cluster tab layout
-      const visibleNodes = cy.nodes(':visible');
-      const visibleEdges = cy.edges(':visible');
-      const visibleEles = visibleNodes.union(visibleEdges);
-      const count = visibleNodes.length;
-
-      if (layoutMode === 'tree') {
-        const roots = getClusterRoots(activeClusterId);
-        const layout = visibleEles.layout({
-          name: 'breadthfirst',
-          directed: false,
-          roots,
-          spacingFactor: count > 60 ? 1.15 : 1.55,
-          avoidOverlap: true,
-          nodeDimensionsIncludeLabels: false,
-          animate: count <= 90,
-          animationDuration: 320,
-          padding: 60
-        });
-        layout.one('layoutstop', () => cy.fit(visibleNodes, 60));
-        layout.run();
-      } else {
-        const shouldAnimate = count <= 100 && !isLargeGraph;
-        const layout = visibleEles.layout({
-          name: 'cose',
-          randomize: true,
-          animate: shouldAnimate,
-          animationDuration: shouldAnimate ? 380 : 0,
-          nodeRepulsion: () => 9500,
-          idealEdgeLength: () => (count > 60 ? 105 : 120),
-          nodeOverlap: 26,
-          gravity: 0.35,
-          numIter: count > 120 ? 350 : 650,
-          padding: 60
-        });
-        layout.one('layoutstop', () => cy.fit(visibleNodes, 60));
-        layout.run();
-      }
-    }
-
-    function selectClusterTab(clusterId) {
-      activeClusterId = clusterId;
-      hoveredNodeId = null;
-      if (cy) {
-        cy.elements().removeClass('hovered');
-      }
-      applyFilters();
-      runLayout();
-      if (!selectedElementId) {
-        renderDefaultInspector();
-      }
-    }
-
-    function setLayoutMode(nextMode) {
-      layoutMode = nextMode;
-      document.getElementById('btn-layout-force').classList.toggle('active', nextMode === 'force');
-      document.getElementById('btn-layout-tree').classList.toggle('active', nextMode === 'tree');
-      runLayout();
-    }
-
-    function savePng() {
-      if (!cy) return;
-      const blob = cy.png({
-        output: 'blob',
-        bg: '#0f172a',
-        full: true,
-        scale: 2
-      });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      if (activeClusterId === null) {
-        a.download = 'stratum-overview.png';
-      } else {
-        const cluster = graphData.clusters.find((c) => c.id === activeClusterId);
-        const slug = (cluster?.roots?.[0] || `c${activeClusterId}`).replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase();
-        a.download = `stratum-c${activeClusterId}-${slug}.png`;
-      }
-      a.href = url;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }
-
-    function renderDefaultInspector() {
-      const inspector = document.getElementById('inspector');
-      const m = graphData.meta;
-      const tabLabel =
-        activeClusterId === null
-          ? 'Overview (All Clusters)'
-          : `Cluster ${activeClusterId}`;
-      const activeCluster =
-        activeClusterId === null
-          ? null
-          : graphData.clusters.find((c) => c.id === activeClusterId);
-
-      inspector.innerHTML = `
-        <div class="section-header">
-          <span class="section-title">Graph Summary</span>
-        </div>
-        <div class="field">
-          <div class="field-label">Active View</div>
-          <div class="mono-box">${escapeHtml(tabLabel)}${activeCluster ? ` — ${activeCluster.size} nodes, root: ${escapeHtml(activeCluster.roots?.[0] || 'n/a')}` : ''}</div>
-        </div>
-        ${activeCluster ? `
-        <div class="field">
-          <div class="field-label">Extraction Mode</div>
-          <div class="segmented" style="width:100%;display:flex;margin-bottom:8px" role="group" aria-label="Extraction mode">
-            <button type="button" data-sidebar-mode="auto" style="flex:1" class="${extractMode === 'auto' ? 'active' : ''}">Auto</button>
-            <button type="button" data-sidebar-mode="static" style="flex:1" class="${extractMode === 'static' ? 'active' : ''}">Static</button>
-            <button type="button" data-sidebar-mode="behavioral" style="flex:1" class="${extractMode === 'behavioral' ? 'active' : ''}">Behavioral</button>
-          </div>
-          <button class="btn btn-primary" id="btn-sidebar-extract" type="button" style="width:100%;justify-content:center">
-            ${isExtracting ? '<span class="spinner"></span> Extracting…' : 'Extract &amp; Sandbox'}
-          </button>
-        </div>` : ''}
-        <div class="field">
-          <div class="field-label">Source</div>
-          <div class="mono-box">${escapeHtml(m.source || 'output/clusters.json')}</div>
-        </div>
-        <div class="field">
-          <div class="field-label">Edge Counts by Dominant Type</div>
-          <table class="signal-table">
-            ${Object.entries(m.edgeCountsByType || {})
-              .map(([k, v]) => `<tr><td>${escapeHtml(k)}</td><td>${v}</td></tr>`)
-              .join('')}
-          </table>
-        </div>
-        <p class="empty-hint">
-          Hover any node to reveal its label &amp; connected edges. Click any node or edge to inspect its <code>domPath</code>, <code>confidence</code>, and <code>evidence</code>.
-        </p>
-      `;
-
-      inspector.querySelectorAll('[data-sidebar-mode]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          extractMode = btn.dataset.sidebarMode;
-          inspector.querySelectorAll('[data-sidebar-mode]').forEach((b) => {
-            b.classList.toggle('active', b.dataset.sidebarMode === extractMode);
-          });
-        });
-      });
-      const sideExtractBtn = inspector.querySelector('#btn-sidebar-extract');
-      if (sideExtractBtn) {
-        sideExtractBtn.disabled = isExtracting;
-        sideExtractBtn.addEventListener('click', triggerExtractActiveCluster);
-      }
-    }
-
-    function focusElementById(id) {
-      if (!cy) return;
-      const ele = cy.getElementById(id);
-      if (!ele || ele.length === 0) return;
-
-      // If jumping to a node hidden by the active cluster tab, switch tabs smoothly
-      if (ele.isNode() && activeClusterId !== null && ele.data('community') !== activeClusterId) {
-        activeClusterId = ele.data('community');
-        applyFilters();
-        runLayout();
-      } else if (ele.isEdge() && activeClusterId !== null) {
-        const sc = ele.data('sourceCommunity');
-        const tc = ele.data('targetCommunity');
-        if (sc !== activeClusterId || tc !== activeClusterId) {
-          activeClusterId = null;
-          applyFilters();
-          runLayout();
-        }
-      }
-
-      cy.elements().unselect();
-      ele.select();
-      selectedElementId = ele.id();
-      applyFilters();
-
-      if (ele.isNode()) {
-        cy.animate({ center: { eles: ele }, duration: 220 });
-        inspectNode(ele);
-      } else {
-        inspectEdge(ele);
-      }
-    }
-
-    function inspectNode(node) {
-      const d = node.data();
-      const color = getClusterColor(d.community);
-      const attrs = Object.entries(d.attributes || {});
-      const listeners = d.eventListeners || [];
-      const connectedEdges = node.connectedEdges();
-      const inspector = document.getElementById('inspector');
-
-      const neighbors = connectedEdges.slice(0, 14).map((e) => {
-        const other = e.source().id() === d.id ? e.target() : e.source();
-        return `<button class="link-chip" type="button" data-focus-id="${escapeHtml(other.id)}">${escapeHtml(other.data('label'))}</button>`;
-      }).join('');
-
-      inspector.innerHTML = `
-        <div class="section-header">
-          <span class="section-title">Node Details</span>
-        </div>
-        <div class="inspector-title">${escapeHtml(d.label)}</div>
-        <div class="badge-row">
-          <button class="badge" type="button" style="cursor:pointer" data-jump-cluster="${d.community}"><span class="swatch" style="display:inline-block;vertical-align:middle;margin-right:5px;background:${color}"></span>Cluster ${d.community}</button>
-          <span class="badge">${escapeHtml(d.id)}</span>
-          <span class="badge">&lt;${escapeHtml(d.type)}&gt;</span>
-          <span class="badge ${d.isVisible ? 'static' : 'hidden-node'}">${d.isVisible ? 'visible' : 'hidden'}</span>
-        </div>
-
-        <div class="field">
-          <div class="field-label">DOM Path</div>
-          <div class="mono-box">${escapeHtml(d.domPath)}</div>
-        </div>
-
-        ${d.textContent ? `
-        <div class="field">
-          <div class="field-label">Direct Text Content</div>
-          <div class="field-value">${escapeHtml(d.textContent)}</div>
-        </div>` : ''}
-
-        <div class="field">
-          <div class="field-label">Event Listeners (${listeners.length})</div>
-          ${listeners.length > 0
-            ? `<ul class="evidence-list">${listeners.map((l) => `<li><strong>${escapeHtml(l.type)}</strong> — confidence: <span class="badge ${escapeHtml(l.confidence)}">${escapeHtml(l.confidence)}</span></li>`).join('')}</ul>`
-            : `<div class="field-value" style="color:var(--muted)">None detected</div>`}
-        </div>
-
-        ${attrs.length > 0 ? `
-        <div class="field">
-          <div class="field-label">Attributes</div>
-          <dl class="kv-list">
-            ${attrs.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join('')}
-          </dl>
-        </div>` : ''}
-
-        ${d.boundingBox ? `
-        <div class="field">
-          <div class="field-label">Bounding Box</div>
-          <div class="mono-box">x: ${d.boundingBox.x}, y: ${d.boundingBox.y}, w: ${d.boundingBox.w}, h: ${d.boundingBox.h}</div>
-        </div>` : ''}
-
-        <div class="field">
-          <div class="field-label">Connected Nodes (${connectedEdges.length} edges${connectedEdges.length > 14 ? ', showing first 14' : ''})</div>
-          <div>${neighbors || '<span class="field-value" style="color:var(--muted)">None</span>'}</div>
-        </div>
-      `;
-
-      inspector.querySelectorAll('[data-focus-id]').forEach((btn) => {
-        btn.addEventListener('click', () => focusElementById(btn.dataset.focusId));
-      });
-      inspector.querySelectorAll('[data-jump-cluster]').forEach((btn) => {
-        btn.addEventListener('click', () => selectClusterTab(Number(btn.dataset.jumpCluster)));
-      });
-    }
-
-    function inspectEdge(edge) {
-      const d = edge.data();
-      const src = edge.source().data();
-      const dst = edge.target().data();
-      const signals = d.signals || {};
-      const evidence = Array.isArray(d.evidence) ? d.evidence : [];
-      const inspector = document.getElementById('inspector');
-
-      const signalRows = WEIGHT_DEFS.map((def) => {
-        const raw = Number(signals[def.key] || 0);
-        const w = Number(currentWeights[def.key] || 0);
-        const contrib = raw * w;
-        return `<tr>
-          <td>${escapeHtml(def.edgeType)} (${raw.toFixed(2)} × ${w.toFixed(2)})</td>
-          <td>${contrib.toFixed(4)}</td>
-        </tr>`;
-      }).join('');
-
-      inspector.innerHTML = `
-        <div class="section-header">
-          <span class="section-title">Edge Details</span>
-        </div>
-        <div class="inspector-title">
-          <button class="link-chip" type="button" data-focus-id="${escapeHtml(src.id)}">${escapeHtml(src.label)}</button>
-          <span style="color:var(--muted)">↔</span>
-          <button class="link-chip" type="button" data-focus-id="${escapeHtml(dst.id)}">${escapeHtml(dst.label)}</button>
-        </div>
-        <div class="badge-row">
-          <span class="badge" style="border-color:${EDGE_COLORS[d.type] || '#64748b'}">${escapeHtml(d.type)}</span>
-          <span class="badge ${escapeHtml(d.confidence)}">${escapeHtml(d.confidence)}</span>
-          <span class="badge">weight: ${Number(d.weight).toFixed(4)}</span>
-          <span class="badge">${d.crossCluster ? 'cross-cluster' : 'intra-cluster'}</span>
-        </div>
-
-        <div class="field">
-          <div class="field-label">Endpoints (DOM Paths)</div>
-          <div class="mono-box" style="margin-bottom:6px"><strong>${escapeHtml(src.label)}:</strong> ${escapeHtml(src.domPath)}</div>
-          <div class="mono-box"><strong>${escapeHtml(dst.label)}:</strong> ${escapeHtml(dst.domPath)}</div>
-        </div>
-
-        <div class="field">
-          <div class="field-label">Evidence (${evidence.length})</div>
-          <ul class="evidence-list">
-            ${evidence.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}
-          </ul>
-        </div>
-
-        <div class="field">
-          <div class="field-label">5-Signal Breakdown</div>
-          <table class="signal-table">
-            ${signalRows}
-            <tr><td><strong>Total Weight</strong></td><td><strong>${Number(d.weight).toFixed(4)}</strong></td></tr>
-          </table>
-        </div>
-      `;
-
-      inspector.querySelectorAll('[data-focus-id]').forEach((btn) => {
-        btn.addEventListener('click', () => focusElementById(btn.dataset.focusId));
-      });
-    }
-
-    function initGraph(data) {
-      graphData = data;
-      baseWeights = { ...(data.meta?.weights || {}) };
-      currentWeights = { ...baseWeights };
-      isLargeGraph = data.nodes.length > 250;
-      defaultMinEdgeWeight = isLargeGraph ? 0.35 : 0.25;
-      minEdgeWeight = defaultMinEdgeWeight;
-      const mwSlider = document.getElementById('slider-min-weight');
-      const mwVal = document.getElementById('val-min-weight');
-      if (mwSlider) mwSlider.value = String(minEdgeWeight);
-      if (mwVal) mwVal.textContent = minEdgeWeight.toFixed(2);
-
-      const elements = [
-        ...data.nodes.map((node) => {
-          // Rename `parent` -> `domParentId` so Cytoscape does NOT treat nodes as compound boxes
-          const { parent: domParentId, ...safeNode } = node;
-          const size = computeNodeSize(node);
-          return {
-            group: 'nodes',
-            data: {
-              ...safeNode,
-              domParentId,
-              displayLabel: shortLabel(node),
-              color: getClusterColor(node.community),
-              size,
-              borderStyle: node.isVisible ? 'solid' : 'dashed'
-            }
-          };
-        }),
-        ...data.edges.map((edge) => ({
-          group: 'edges',
-          data: {
-            ...edge,
-            edgeColor: EDGE_COLORS[edge.type] || '#64748b'
-          }
-        }))
-      ];
-
-      cy = cytoscape({
-        container: document.getElementById('cy'),
-        elements,
-        minZoom: 0.08,
-        maxZoom: 3.5,
-        wheelSensitivity: 0.25,
-        style: [
-          {
-            selector: 'node',
-            style: {
-              'shape': 'ellipse',
-              'background-color': 'data(color)',
-              'label': 'data(displayLabel)',
-              'color': '#f1f5f9',
-              'font-size': '10px',
-              'min-zoomed-font-size': 9,
-              'font-family': 'ui-monospace, SFMono-Regular, Menlo, monospace',
-              'text-valign': 'bottom',
-              'text-margin-y': 5,
-              'text-background-color': '#0f172a',
-              'text-background-opacity': 0.85,
-              'text-background-padding': '2px',
-              'text-background-shape': 'roundrectangle',
-              'width': 'data(size)',
-              'height': 'data(size)',
-              'border-width': 2,
-              'border-color': '#0f172a',
-              'border-style': 'data(borderStyle)'
-            }
-          },
-          {
-            selector: 'node.hovered',
-            style: {
-              'min-zoomed-font-size': 0,
-              'border-color': '#ffffff',
-              'border-width': 3,
-              'z-index': 900
-            }
-          },
-          {
-            selector: 'edge',
-            style: {
-              'curve-style': 'bezier',
-              'line-color': 'data(edgeColor)',
-              'width': 'mapData(weight, 0, 0.9, 1, 5)',
-              'opacity': 0.52,
-              'line-style': 'solid'
-            }
-          },
-          {
-            selector: 'edge[confidence = "inferred"]',
-            style: {
-              'line-style': 'dashed',
-              'line-dash-pattern': [4, 4]
-            }
-          },
-          {
-            selector: 'edge[type = "eventBinding"]',
-            style: {
-              'line-color': '#f97316',
-              'width': 'mapData(weight, 0, 0.9, 3, 6)',
-              'line-style': 'dashed',
-              'line-dash-pattern': [9, 5],
-              'z-index': 10
-            }
-          },
-          {
-            selector: 'edge[type = "dataBinding"]',
-            style: {
-              'line-color': '#22c55e',
-              'width': 'mapData(weight, 0, 0.9, 2.5, 5.5)',
-              'line-style': 'dashed',
-              'line-dash-pattern': [4, 4],
-              'z-index': 9
-            }
-          },
-          {
-            selector: 'node:selected',
-            style: {
-              'min-zoomed-font-size': 0,
-              'border-color': '#ffffff',
-              'border-width': 3.5,
-              'z-index': 999
-            }
-          },
-          {
-            selector: 'edge:selected',
-            style: {
-              'line-color': '#ffffff',
-              'opacity': 1,
-              'z-index': 999
-            }
-          }
-        ]
-      });
-
-      cy.on('mouseover', 'node', (evt) => {
-        hoveredNodeId = evt.target.id();
-        evt.target.addClass('hovered');
-        applyFilters();
-      });
-
-      cy.on('mouseout', 'node', (evt) => {
-        evt.target.removeClass('hovered');
-        hoveredNodeId = null;
-        applyFilters();
-      });
-
-      cy.on('tap', 'node', (evt) => {
-        selectedElementId = evt.target.id();
-        applyFilters();
-        inspectNode(evt.target);
-      });
-
-      cy.on('tap', 'edge', (evt) => {
-        selectedElementId = evt.target.id();
-        applyFilters();
-        inspectEdge(evt.target);
-      });
-
-      cy.on('tap', (evt) => {
-        if (evt.target === cy) {
-          selectedElementId = null;
-          applyFilters();
-          renderDefaultInspector();
-        }
-      });
-
-      renderStats();
-      renderClusterTabs();
-      renderEdgeLegend();
-      renderSliders();
-      renderDefaultInspector();
-      applyFilters();
-      runLayout();
-    }
-
-    const minWeightSlider = document.getElementById('slider-min-weight');
-    const minWeightVal = document.getElementById('val-min-weight');
-    minWeightSlider.addEventListener('input', () => {
-      minEdgeWeight = Number(minWeightSlider.value);
-      minWeightVal.textContent = minEdgeWeight.toFixed(2);
-      applyFilters();
-    });
-
-    document.getElementById('btn-layout-force').addEventListener('click', () => setLayoutMode('force'));
-    document.getElementById('btn-layout-tree').addEventListener('click', () => setLayoutMode('tree'));
-    document.getElementById('btn-extract-cluster').addEventListener('click', triggerExtractActiveCluster);
-    document.getElementById('btn-vault').addEventListener('click', (evt) => {
-      evt.stopPropagation();
-      const dd = document.getElementById('vault-dropdown');
-      const willOpen = !dd.classList.contains('open');
-      dd.classList.toggle('open', willOpen);
-      if (willOpen) refreshVault();
-    });
-    document.addEventListener('click', (evt) => {
-      const dd = document.getElementById('vault-dropdown');
-      if (dd && !evt.target.closest('.vault-menu-wrap')) {
-        dd.classList.remove('open');
-      }
-    });
-    document.getElementById('btn-relayout').addEventListener('click', runLayout);
-    document.getElementById('btn-fit').addEventListener('click', () => cy && cy.fit(cy.nodes(':visible'), 60));
-    document.getElementById('btn-save-png').addEventListener('click', savePng);
-    document.getElementById('btn-clear').addEventListener('click', () => {
-      activeClusterId = null;
-      hoveredNodeId = null;
-      selectedElementId = null;
-      minEdgeWeight = defaultMinEdgeWeight;
-      minWeightSlider.value = String(defaultMinEdgeWeight);
-      minWeightVal.textContent = defaultMinEdgeWeight.toFixed(2);
-      enabledEdgeTypes.clear();
-      Object.keys(EDGE_COLORS).forEach((t) => enabledEdgeTypes.add(t));
-      renderEdgeLegend();
-      if (cy) {
-        cy.elements().unselect().removeClass('hovered');
-      }
-      applyFilters();
-      runLayout();
-      renderDefaultInspector();
-    });
-    document.getElementById('btn-reset-weights').addEventListener('click', () => {
-      currentWeights = { ...baseWeights };
-      renderSliders();
-      reweightEdges();
-    });
-
-    document.addEventListener('keydown', (evt) => {
-      if (evt.key === 'Escape') {
-        if (sandboxModalEl) {
-          unmountSandboxModal();
-          return;
-        }
-        if (cy && graphData) {
-          selectedElementId = null;
-          cy.elements().unselect();
-          applyFilters();
-          renderDefaultInspector();
-        }
-      }
-    });
-
-    function normalizeClientTarget(raw) {
-      const trimmed = String(raw || '').trim();
-      if (!trimmed) return '';
-      if (/^https?:\/\//i.test(trimmed)) return trimmed;
-      if (trimmed.startsWith('fixtures/')) return trimmed;
-      // Auto-prepend https:// for bare domains like quotes.toscrape.com
-      if (/^[a-z0-9-]+(\.[a-z0-9-]+)+(\/.*)?$/i.test(trimmed)) {
-        return `https://${trimmed}`;
-      }
-      return trimmed;
-    }
-
-    function openTargetOverlay() {
-      const overlay = document.getElementById('target-overlay');
-      const errBox = document.getElementById('target-error');
-      const statusBox = document.getElementById('target-status');
-      if (errBox) {
-        errBox.textContent = '';
-        errBox.classList.remove('visible');
-      }
-      if (statusBox) statusBox.classList.remove('visible');
-      if (overlay) overlay.classList.remove('hidden');
-      const input = document.getElementById('target-input');
-      if (input) {
-        if (currentScanTarget && !input.value) input.value = currentScanTarget;
-        setTimeout(() => input.focus(), 40);
-      }
-      checkLastScanAvailable();
-    }
-
-    function hideTargetOverlay() {
-      const overlay = document.getElementById('target-overlay');
-      if (overlay) overlay.classList.add('hidden');
-    }
-
-    function resetAndLoadClusters(data, explicitTarget = null) {
-      unmountSandboxModal();
-      if (cy) {
-        cy.destroy();
-        cy = null;
-      }
-      activeClusterId = null;
-      hoveredNodeId = null;
-      selectedElementId = null;
-      enabledEdgeTypes.clear();
-      Object.keys(EDGE_COLORS).forEach((t) => enabledEdgeTypes.add(t));
-
-      currentScanTarget =
-        explicitTarget ||
-        data.meta?.sourceUrl ||
-        (data.meta?.source && !String(data.meta.source).toLowerCase().endsWith('.json')
-          ? data.meta.source
-          : null);
-
-      if (currentScanTarget) {
-        data.meta = {
-          ...(data.meta || {}),
-          source: currentScanTarget,
-          sourceUrl: currentScanTarget
-        };
-      }
-
-      initGraph(data);
-      hideTargetOverlay();
-    }
-
-    async function checkLastScanAvailable() {
-      const btn = document.getElementById('btn-load-last-scan');
-      if (!btn) return false;
-      try {
-        const res = await fetch(`/output/clusters.json?t=${Date.now()}`, {
-          method: 'HEAD',
-          cache: 'no-store'
-        });
-        btn.style.display = res.ok ? 'inline-flex' : 'none';
-        return res.ok;
-      } catch {
-        btn.style.display = 'none';
-        return false;
-      }
-    }
-
-    async function runScanFromOverlay(rawInput) {
-      if (isScanningPage) return;
-      const errBox = document.getElementById('target-error');
-      const statusBox = document.getElementById('target-status');
-      const statusText = document.getElementById('target-status-text');
-      const inputEl = document.getElementById('target-input');
-      const submitBtn = document.getElementById('btn-generate-graph');
-      const lastBtn = document.getElementById('btn-load-last-scan');
-      const presetBtns = document.querySelectorAll('.preset-btn');
-
-      const target = normalizeClientTarget(rawInput);
-      if (!target) {
-        errBox.textContent = 'Please enter a valid http:// or https:// URL, or a relative fixtures/... path.';
-        errBox.classList.add('visible');
-        return;
-      }
-      if (inputEl) inputEl.value = target;
-
-      errBox.textContent = '';
-      errBox.classList.remove('visible');
-      statusText.textContent = 'Scanning webpage DOM & scripts...';
-      statusBox.classList.add('visible');
-      isScanningPage = true;
-      submitBtn.disabled = true;
-      lastBtn.disabled = true;
-      inputEl.disabled = true;
-      presetBtns.forEach((b) => { b.disabled = true; });
-      submitBtn.innerHTML = '<span class="spinner"></span> Scanning…';
-
-      const phaseTimer = setTimeout(() => {
-        if (isScanningPage && statusText) {
-          statusText.textContent = 'Building clusters & topology graph...';
-        }
-      }, 2600);
-
-      try {
-        const payload = await fetchJsonSafe('/api/scan', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ target })
-        });
-        if (!payload.ok || !payload.clusters) {
-          throw new Error(payload.error || 'Scan completed without cluster data.');
-        }
-        resetAndLoadClusters(payload.clusters, payload.target || target);
-        showToast(`Scanned ${payload.target || target} (${payload.clusters.meta?.communityCount ?? 0} clusters)`);
-      } catch (err) {
-        errBox.textContent = err.message || 'Scan failed.';
-        errBox.classList.add('visible');
-      } finally {
-        clearTimeout(phaseTimer);
-        isScanningPage = false;
-        statusBox.classList.remove('visible');
-        submitBtn.disabled = false;
-        lastBtn.disabled = false;
-        inputEl.disabled = false;
-        presetBtns.forEach((b) => { b.disabled = false; });
-        submitBtn.textContent = 'Generate Topology Graph';
-      }
-    }
-
-    document.getElementById('btn-new-website').addEventListener('click', openTargetOverlay);
-
-    document.querySelectorAll('.preset-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const inputEl = document.getElementById('target-input');
-        if (inputEl) {
-          inputEl.value = btn.dataset.preset;
-          inputEl.focus();
-        }
-      });
-    });
-
-    document.getElementById('target-form').addEventListener('submit', (evt) => {
-      evt.preventDefault();
-      const inputEl = document.getElementById('target-input');
-      runScanFromOverlay(inputEl ? inputEl.value : '');
-    });
-
-    document.getElementById('btn-load-last-scan').addEventListener('click', async () => {
-      const errBox = document.getElementById('target-error');
-      errBox.classList.remove('visible');
-      try {
-        const data = await fetchJsonSafe(`/output/clusters.json?t=${Date.now()}`, { cache: 'no-store' });
-        resetAndLoadClusters(data);
-      } catch (err) {
-        errBox.textContent = `Could not load last scan: ${err.message}`;
-        errBox.classList.add('visible');
-      }
-    });
-
-    async function boot() {
-      refreshVault();
-      await checkLastScanAvailable();
-      openTargetOverlay();
-    }
-
-    boot();
-  </script>
+  <script type="module" src="./app.js"></script>
 </body>
 </html>

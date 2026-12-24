@@ -1,475 +1,642 @@
 import { UndirectedGraph } from 'graphology';
 
-// Starting coefficients from docs/STRATUM_SPEC.md
+// Starting coefficients from docs/STRATUM.md
 export const DEFAULT_WEIGHTS = {
-  domProximity: 0.30,
-  classOverlap: 0.20,
-  eventReference: 0.25,
-  dataBinding: 0.15,
-  visualProximity: 0.10
+  w1: 0.30, // hierarchy
+  w2: 0.20, // tokenShare
+  w3: 0.25, // eventBinding
+  w4: 0.15, // dataBinding
+  w5: 0.10  // spatialNear
 };
 
-export const MAX_DOM_HOPS = 2;
-export const VISUAL_RADIUS = 60;
-export const MAX_CLASS_FREQUENCY_RATIO = 0.20;
-export const MAX_WEAK_EDGES_PER_NODE = 5;
+const WEIGHT_KEYS = ['w1', 'w2', 'w3', 'w4', 'w5'];
+
+export const MAX_TREE_DISTANCE = 2;
+export const SPATIAL_CELL_SIZE_PX = 120;
+export const SPATIAL_MAX_CHECKS_PER_NODE = 25;
+export const MAX_TOKEN_FREQUENCY_ABSOLUTE = 40;
+export const MAX_TOKEN_FREQUENCY_RATIO = 0.05;
+export const MAX_TOKEN_NEIGHBORS_PER_NODE = 8;
+export const MAX_WEAK_EDGES_PER_NODE = 6;
+export const MAX_STATE_KEY_CLIQUE = 20;
+
+const FLAG_HIERARCHY_DIRECT = 1;
+const FLAG_EVENT = 2;
+const FLAG_DATA = 4;
+const FLAG_BEHAVIORAL = 8;
 
 function round4(n) {
-  return Math.round(n * 10000) / 10000;
+  return Number.isFinite(n) ? Math.round(n * 10000) / 10000 : 0;
+}
+
+function clampUnit(n) {
+  if (!Number.isFinite(n)) return 0;
+  return Math.min(1, Math.max(0, round4(n)));
 }
 
 function pairKey(a, b) {
-  return a < b ? `${a}|${b}` : `${b}|${a}`;
-}
-
-function getClassSet(node) {
-  const raw = node.attributes?.class || '';
-  return new Set(raw.split(/\s+/).filter(Boolean));
+  return a < b ? `${a}:${b}` : `${b}:${a}`;
 }
 
 function formatNodeLabel(node) {
   if (!node) return 'unknown';
-  if (node.attributes?.id) return `#${node.attributes.id}`;
-  const firstClass = (node.attributes?.class || '').split(/\s+/).filter(Boolean)[0];
-  if (firstClass) return `${node.type}.${firstClass}`;
-  return node.type;
+  return node.label || node.role || node.path || node.id || 'unknown';
 }
 
-function boxGap(a, b) {
+function hasPositiveBounds(node) {
+  const b = node.bounds;
+  return Boolean(
+    b &&
+      Number.isFinite(b.x) &&
+      Number.isFinite(b.y) &&
+      Number.isFinite(b.w) &&
+      Number.isFinite(b.h) &&
+      b.w > 0 &&
+      b.h > 0
+  );
+}
+
+function boxGapPx(a, b) {
   const dx = Math.max(0, a.x - (b.x + b.w), b.x - (a.x + a.w));
   const dy = Math.max(0, a.y - (b.y + b.h), b.y - (a.y + a.h));
   return Math.hypot(dx, dy);
 }
 
-function boxCenter(box) {
-  return { x: box.x + box.w / 2, y: box.y + box.h / 2 };
-}
-
-function hasPositiveBox(node) {
-  return Boolean(node.boundingBox && node.boundingBox.w > 0 && node.boundingBox.h > 0);
+function hasBehavioralEvent(node) {
+  const events = node?.signals?.events;
+  if (!Array.isArray(events) || events.length === 0) return false;
+  for (let i = 0; i < events.length; i += 1) {
+    if (events[i] && events[i].confidence === 'behavioral') return true;
+  }
+  return false;
 }
 
 /**
- * Generates candidate pairs satisfying docs/STRATUM_SPEC.md pre-filter rule:
- *   - within <= maxDomHops DOM tree hops, OR
- *   - sharing at least one CSS class, OR
- *   - connected by an eventBinding or dataBinding reference, OR
- *   - within a tight bounding-box radius (visualRadius).
+ * Rescales active signal weights proportionally so they sum to 1.0.
  */
-function generateCandidates(
-  nodes,
-  edges,
-  nodeMap,
-  maxDomHops,
-  visualRadius,
-  maxClassFrequencyRatio
-) {
-  const candidates = new Map(); // pairKey -> { a, b, domHops, sharedClasses, reasons }
+export function renormalizeWeights(baseWeights, availability) {
+  const active = {};
+  let sum = 0;
+
+  for (const key of WEIGHT_KEYS) {
+    const raw = baseWeights[key];
+    const value = availability[key] && Number.isFinite(raw) && raw > 0 ? raw : 0;
+    active[key] = value;
+    sum += value;
+  }
+
+  const effective = { w1: 0, w2: 0, w3: 0, w4: 0, w5: 0 };
+  if (sum <= 0) return effective;
+
+  const activeKeys = WEIGHT_KEYS.filter((k) => active[k] > 0);
+  let running = 0;
+  for (let i = 0; i < activeKeys.length; i += 1) {
+    const key = activeKeys[i];
+    if (i === activeKeys.length - 1) {
+      effective[key] = round4(Math.max(0, 1 - running));
+    } else {
+      const scaled = round4(active[key] / sum);
+      effective[key] = scaled;
+      running += scaled;
+    }
+  }
+
+  return effective;
+}
+
+/**
+ * Keeps only up to `limit` strongest weak candidates per node without sorting all candidates.
+ */
+function pushTopWeak(perNodeMap, nodeId, item, limit) {
+  let list = perNodeMap.get(nodeId);
+  if (!list) {
+    perNodeMap.set(nodeId, [item]);
+    return;
+  }
+  if (list.length < limit) {
+    list.push(item);
+    return;
+  }
+  let minIdx = 0;
+  let minW = list[0].weight;
+  for (let i = 1; i < list.length; i += 1) {
+    if (list[i].weight < minW) {
+      minW = list[i].weight;
+      minIdx = i;
+    }
+  }
+  if (item.weight > minW) {
+    list[minIdx] = item;
+  }
+}
+
+/**
+ * Links members of a sparse inverted-index bucket using a bounded circular chain
+ * (at most `maxNeighbors` undirected neighbors per node — never an all-pairs clique).
+ */
+function addBoundedBucketEdges(memberIds, maxNeighbors, onPair) {
+  const len = memberIds.length;
+  if (len < 2) return;
+  const forwardSteps = Math.max(1, Math.min(len - 1, Math.ceil(maxNeighbors / 2)));
+  for (let i = 0; i < len; i += 1) {
+    const a = memberIds[i];
+    for (let step = 1; step <= forwardSteps; step += 1) {
+      const j = (i + step) % len;
+      if (j === i) continue;
+      onPair(a, memberIds[j]);
+    }
+  }
+}
+
+/**
+ * Builds an undirected weighted graphology Graph from v2.0 topology.json data
+ * using strictly universal fields (never reads platformRaw) in ~O(N) time & memory.
+ */
+export function buildGraph(topology, options = {}) {
+  const baseWeights = { ...DEFAULT_WEIGHTS, ...(options.weights || {}) };
+  const maxTreeDistance = options.maxTreeDistance ?? MAX_TREE_DISTANCE;
+  const cellSizePx = options.spatialCellSizePx ?? SPATIAL_CELL_SIZE_PX;
+  const spatialMaxChecks = options.spatialMaxChecksPerNode ?? SPATIAL_MAX_CHECKS_PER_NODE;
+  const maxTokenAbsolute = options.maxTokenFrequencyAbsolute ?? MAX_TOKEN_FREQUENCY_ABSOLUTE;
+  const maxTokenRatio = options.maxTokenFrequencyRatio ?? MAX_TOKEN_FREQUENCY_RATIO;
+  const maxTokenNeighbors = options.maxTokenNeighborsPerNode ?? MAX_TOKEN_NEIGHBORS_PER_NODE;
+  const maxWeakEdgesPerNode = options.maxWeakEdgesPerNode ?? MAX_WEAK_EDGES_PER_NODE;
+  const excludeRoot = options.excludeRoot ?? true;
+
+  const allNodes = Array.isArray(topology.nodes) ? topology.nodes : [];
+  const excludedIds = new Set();
+  const excludedRootNodes = [];
+  if (excludeRoot) {
+    for (let i = 0; i < allNodes.length; i += 1) {
+      if (allNodes[i].parentId === null) {
+        excludedIds.add(allNodes[i].id);
+        excludedRootNodes.push(allNodes[i]);
+      }
+    }
+  }
+
+  const nodes = [];
+  const nodeMap = new Map();
+  for (let i = 0; i < allNodes.length; i += 1) {
+    const n = allNodes[i];
+    if (excludedIds.has(n.id)) continue;
+    const cleaned = {
+      id: n.id,
+      role: n.role,
+      label: n.label,
+      path: n.path,
+      parentId: excludedIds.has(n.parentId) ? null : n.parentId,
+      childrenIds: Array.isArray(n.childrenIds)
+        ? n.childrenIds.filter((cid) => !excludedIds.has(cid))
+        : [],
+      bounds: n.bounds,
+      isVisible: n.isVisible,
+      signals: n.signals
+    };
+    nodes.push(cleaned);
+    nodeMap.set(cleaned.id, cleaned);
+  }
+
+  const rawEdges = Array.isArray(topology.edges) ? topology.edges : [];
+  const candidates = new Map(); // `${minId}:${maxId}` -> compact entry
 
   const ensureCandidate = (id1, id2) => {
     if (id1 === id2) return null;
     if (!nodeMap.has(id1) || !nodeMap.has(id2)) return null;
-    const [a, b] = id1 < id2 ? [id1, id2] : [id2, id1];
-    const key = `${a}|${b}`;
-    if (!candidates.has(key)) {
-      candidates.set(key, {
+    const a = id1 < id2 ? id1 : id2;
+    const b = id1 < id2 ? id2 : id1;
+    const key = `${a}:${b}`;
+    let entry = candidates.get(key);
+    if (!entry) {
+      entry = {
         a,
         b,
-        domHops: Infinity,
-        sharedClasses: [],
-        eventEvidence: [],
-        dataEvidence: [],
-        domParentEdge: false,
-        visualGap: Infinity
-      });
+        treeDist: 99,
+        flags: 0,
+        spatialGapPx: Infinity,
+        eventEv: null,
+        dataEv: null
+      };
+      candidates.set(key, entry);
     }
-    return candidates.get(key);
+    return entry;
   };
 
-  // 1. Undirected DOM tree adjacency & bounded BFS (<= maxDomHops)
-  const domAdj = new Map(nodes.map((n) => [n.id, []]));
-  for (const node of nodes) {
-    if (node.parent && domAdj.has(node.parent)) {
-      domAdj.get(node.id).push(node.parent);
-      domAdj.get(node.parent).push(node.id);
+  // 1. hierarchy: direct parentId -> child + immediate adjacent siblings ONLY (never sibling cliques)
+  let hasHierarchyLinks = false;
+  const childrenByParent = new Map();
+
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
+    if (typeof node.parentId === 'string' && nodeMap.has(node.parentId)) {
+      const entry = ensureCandidate(node.parentId, node.id);
+      if (entry) {
+        entry.treeDist = 1;
+        entry.flags |= FLAG_HIERARCHY_DIRECT;
+        hasHierarchyLinks = true;
+      }
+      let kids = childrenByParent.get(node.parentId);
+      if (!kids) {
+        kids = [];
+        childrenByParent.set(node.parentId, kids);
+      }
+      kids.push(node.id);
     }
   }
 
-  for (const startNode of nodes) {
-    const visited = new Map([[startNode.id, 0]]);
-    const queue = [startNode.id];
+  // Respect childrenIds order when available, falling back to document order
+  for (const [parentId, fallbackKids] of childrenByParent.entries()) {
+    const parent = nodeMap.get(parentId);
+    const ordered =
+      parent && Array.isArray(parent.childrenIds) && parent.childrenIds.length >= 2
+        ? parent.childrenIds.filter((cid) => nodeMap.has(cid))
+        : fallbackKids;
+    for (let i = 0; i < ordered.length - 1; i += 1) {
+      const entry = ensureCandidate(ordered[i], ordered[i + 1]);
+      if (entry && entry.treeDist > 2) {
+        entry.treeDist = 2;
+        hasHierarchyLinks = true;
+      }
+    }
+  }
 
-    while (queue.length > 0) {
-      const current = queue.shift();
-      const dist = visited.get(current);
-      if (dist >= maxDomHops) continue;
+  // 2. tokenShare: inverted index, skip tokens on > 40 nodes OR > 5% of total nodes,
+  //    chain/sample up to 8 neighbors per node (never an all-pairs clique)
+  const tokenIndex = new Map();
+  for (let i = 0; i < nodes.length; i += 1) {
+    const toks = nodes[i].signals?.tokens;
+    if (!Array.isArray(toks) || toks.length === 0) continue;
+    const seenLocal = toks.length > 1 ? new Set() : null;
+    for (let j = 0; j < toks.length; j += 1) {
+      const tok = toks[j];
+      if (typeof tok !== 'string' || tok.length === 0) continue;
+      if (seenLocal) {
+        if (seenLocal.has(tok)) continue;
+        seenLocal.add(tok);
+      }
+      let bucket = tokenIndex.get(tok);
+      if (!bucket) {
+        bucket = [];
+        tokenIndex.set(tok, bucket);
+      }
+      bucket.push(nodes[i].id);
+    }
+  }
 
-      for (const next of domAdj.get(current)) {
-        if (visited.has(next)) continue;
-        const nextDist = dist + 1;
-        visited.set(next, nextDist);
-        queue.push(next);
+  const ratioLimit = Math.max(2, Math.floor(nodes.length * maxTokenRatio));
+  const maxTokenCount = Math.min(maxTokenAbsolute, ratioLimit);
+  const ignoredTokens = [];
+  const filteredTokensByNode = new Map();
+  let hasUsableTokenPairs = false;
 
-        if (startNode.id < next) {
-          const entry = ensureCandidate(startNode.id, next);
-          if (entry && nextDist < entry.domHops) {
-            entry.domHops = nextDist;
-          }
+  for (const [tok, memberIds] of tokenIndex.entries()) {
+    if (memberIds.length > maxTokenCount) {
+      ignoredTokens.push(tok);
+      continue;
+    }
+    if (memberIds.length < 2) continue;
+    hasUsableTokenPairs = true;
+
+    for (let i = 0; i < memberIds.length; i += 1) {
+      const nid = memberIds[i];
+      let arr = filteredTokensByNode.get(nid);
+      if (!arr) {
+        arr = [];
+        filteredTokensByNode.set(nid, arr);
+      }
+      arr.push(tok);
+    }
+
+    addBoundedBucketEdges(memberIds, maxTokenNeighbors, (a, b) => {
+      ensureCandidate(a, b);
+    });
+  }
+  tokenIndex.clear();
+
+  // 3. stateKeys inverted index (bounded when fanout is large)
+  const stateIndex = new Map();
+  const stateKeysByNode = new Map();
+  let hasSharedStateKeys = false;
+  for (let i = 0; i < nodes.length; i += 1) {
+    const keys = nodes[i].signals?.stateKeys;
+    if (!Array.isArray(keys) || keys.length === 0) continue;
+    const unique = [...new Set(keys.filter((k) => typeof k === 'string' && k.length > 0))];
+    if (unique.length === 0) continue;
+    stateKeysByNode.set(nodes[i].id, unique);
+    for (let j = 0; j < unique.length; j += 1) {
+      const key = unique[j];
+      let bucket = stateIndex.get(key);
+      if (!bucket) {
+        bucket = [];
+        stateIndex.set(key, bucket);
+      }
+      bucket.push(nodes[i].id);
+    }
+  }
+
+  for (const memberIds of stateIndex.values()) {
+    if (memberIds.length < 2) continue;
+    hasSharedStateKeys = true;
+    if (memberIds.length <= MAX_STATE_KEY_CLIQUE) {
+      for (let i = 0; i < memberIds.length; i += 1) {
+        for (let j = i + 1; j < memberIds.length; j += 1) {
+          ensureCandidate(memberIds[i], memberIds[j]);
         }
       }
+    } else {
+      addBoundedBucketEdges(memberIds, maxTokenNeighbors, (a, b) => {
+        ensureCandidate(a, b);
+      });
     }
   }
+  stateIndex.clear();
 
-  // 2. Inverted index of CSS classes (ignoring ultra-common classes on > 20% of nodes)
-  const classFrequency = new Map();
-  const rawNodeClasses = new Map();
-  for (const node of nodes) {
-    const clsSet = getClassSet(node);
-    rawNodeClasses.set(node.id, clsSet);
-    for (const cls of clsSet) {
-      classFrequency.set(cls, (classFrequency.get(cls) || 0) + 1);
-    }
-  }
+  // 4. Static edges from topology.json (keep 100% of hierarchy, eventBinding, dataBinding)
+  let hasEventEdges = false;
+  let hasDataEdges = false;
 
-  const maxClassCount = nodes.length * maxClassFrequencyRatio;
-  const ignoredClasses = new Set();
-  for (const [cls, count] of classFrequency.entries()) {
-    if (count > maxClassCount) {
-      ignoredClasses.add(cls);
-    }
-  }
-
-  const classIndex = new Map(); // className -> nodeId[]
-  const nodeClasses = new Map(); // nodeId -> Set<className>
-  for (const node of nodes) {
-    const filtered = new Set();
-    for (const cls of rawNodeClasses.get(node.id)) {
-      if (ignoredClasses.has(cls)) continue;
-      filtered.add(cls);
-      if (!classIndex.has(cls)) classIndex.set(cls, []);
-      classIndex.get(cls).push(node.id);
-    }
-    nodeClasses.set(node.id, filtered);
-  }
-
-  for (const [, memberIds] of classIndex.entries()) {
-    for (let i = 0; i < memberIds.length; i += 1) {
-      for (let j = i + 1; j < memberIds.length; j += 1) {
-        ensureCandidate(memberIds[i], memberIds[j]);
-      }
-    }
-  }
-
-  // 3. Static edges from domScanner (domParent, eventBinding, dataBinding)
-  for (const edge of edges) {
+  for (let i = 0; i < rawEdges.length; i += 1) {
+    const edge = rawEdges[i];
+    if (excludedIds.has(edge.source) || excludedIds.has(edge.target)) continue;
     const entry = ensureCandidate(edge.source, edge.target);
     if (!entry) continue;
 
-    if (edge.type === 'domParent') {
-      entry.domParentEdge = true;
-      entry.domHops = Math.min(entry.domHops, 1);
+    if (edge.type === 'hierarchy') {
+      entry.treeDist = 1;
+      entry.flags |= FLAG_HIERARCHY_DIRECT;
+      hasHierarchyLinks = true;
     } else if (edge.type === 'eventBinding') {
-      if (Array.isArray(edge.evidence)) entry.eventEvidence.push(...edge.evidence);
-      else if (edge.evidence) entry.eventEvidence.push(String(edge.evidence));
+      hasEventEdges = true;
+      entry.flags |= FLAG_EVENT;
+      if (edge.confidence === 'behavioral') entry.flags |= FLAG_BEHAVIORAL;
+      if (!entry.eventEv) entry.eventEv = [];
+      if (Array.isArray(edge.evidence)) entry.eventEv.push(...edge.evidence);
+      else if (edge.evidence) entry.eventEv.push(String(edge.evidence));
     } else if (edge.type === 'dataBinding') {
-      if (Array.isArray(edge.evidence)) entry.dataEvidence.push(...edge.evidence);
-      else if (edge.evidence) entry.dataEvidence.push(String(edge.evidence));
+      hasDataEdges = true;
+      entry.flags |= FLAG_DATA;
+      if (edge.confidence === 'behavioral') entry.flags |= FLAG_BEHAVIORAL;
+      if (!entry.dataEv) entry.dataEv = [];
+      if (Array.isArray(edge.evidence)) entry.dataEv.push(...edge.evidence);
+      else if (edge.evidence) entry.dataEv.push(String(edge.evidence));
     }
   }
 
-  // 4. Spatial grid hash for tight bounding-box radius on visible non-root nodes
-  const cellSize = Math.max(visualRadius, 1);
-  const grid = new Map(); // "cx:cy" -> node[]
-  const visibleNodes = nodes.filter((n) => n.isVisible && n.parent !== null && hasPositiveBox(n));
-
-  for (const node of visibleNodes) {
-    const box = node.boundingBox;
-    const minCx = Math.floor(box.x / cellSize);
-    const maxCx = Math.floor((box.x + box.w) / cellSize);
-    const minCy = Math.floor(box.y / cellSize);
-    const maxCy = Math.floor((box.y + box.h) / cellSize);
-
-    for (let cx = minCx; cx <= maxCx; cx += 1) {
-      for (let cy = minCy; cy <= maxCy; cy += 1) {
-        const key = `${cx}:${cy}`;
-        if (!grid.has(key)) grid.set(key, []);
-        grid.get(key).push(node);
-      }
+  // 5. spatialNear: 2D spatial hash grid (120px × 120px cells), check own cell + 8 neighbors,
+  //    capped at 25 checks per node (no giant checkedVisualPairs Set)
+  const visibleNodes = [];
+  const grid = new Map();
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
+    if (!node.isVisible || !hasPositiveBounds(node)) continue;
+    visibleNodes.push(node);
+    const b = node.bounds;
+    const cx = Math.floor((b.x + b.w * 0.5) / cellSizePx);
+    const cy = Math.floor((b.y + b.h * 0.5) / cellSizePx);
+    const gKey = `${cx},${cy}`;
+    let bucket = grid.get(gKey);
+    if (!bucket) {
+      bucket = [];
+      grid.set(gKey, bucket);
     }
+    bucket.push(node);
   }
 
-  const checkedVisualPairs = new Set();
-  for (const node of visibleNodes) {
-    const box = node.boundingBox;
-    const minCx = Math.floor((box.x - visualRadius) / cellSize);
-    const maxCx = Math.floor((box.x + box.w + visualRadius) / cellSize);
-    const minCy = Math.floor((box.y - visualRadius) / cellSize);
-    const maxCy = Math.floor((box.y + box.h + visualRadius) / cellSize);
+  for (let i = 0; i < visibleNodes.length; i += 1) {
+    const node = visibleNodes[i];
+    const b = node.bounds;
+    const cx = Math.floor((b.x + b.w * 0.5) / cellSizePx);
+    const cy = Math.floor((b.y + b.h * 0.5) / cellSizePx);
+    let checks = 0;
 
-    for (let cx = minCx; cx <= maxCx; cx += 1) {
-      for (let cy = minCy; cy <= maxCy; cy += 1) {
-        const bucket = grid.get(`${cx}:${cy}`);
+    for (let dx = -1; dx <= 1 && checks < spatialMaxChecks; dx += 1) {
+      for (let dy = -1; dy <= 1 && checks < spatialMaxChecks; dy += 1) {
+        const bucket = grid.get(`${cx + dx},${cy + dy}`);
         if (!bucket) continue;
-        for (const other of bucket) {
+        for (let j = 0; j < bucket.length && checks < spatialMaxChecks; j += 1) {
+          const other = bucket[j];
           if (other.id <= node.id) continue;
-          const pKey = `${node.id}|${other.id}`;
-          if (checkedVisualPairs.has(pKey)) continue;
-          checkedVisualPairs.add(pKey);
-
-          const gap = boxGap(node.boundingBox, other.boundingBox);
-          if (gap <= visualRadius) {
+          checks += 1;
+          const gap = boxGapPx(b, other.bounds);
+          if (gap <= cellSizePx) {
             const entry = ensureCandidate(node.id, other.id);
-            if (entry) entry.visualGap = gap;
+            if (entry && gap < entry.spatialGapPx) {
+              entry.spatialGapPx = gap;
+            }
           }
         }
       }
     }
   }
+  grid.clear();
 
-  return { candidates, nodeClasses, ignoredClasses: [...ignoredClasses] };
-}
+  const availability = {
+    w1: hasHierarchyLinks,
+    w2: hasUsableTokenPairs,
+    w3: hasEventEdges,
+    w4: hasDataEdges || hasSharedStateKeys,
+    w5: visibleNodes.length >= 2
+  };
 
-/**
- * Builds an undirected weighted graphology Graph from topology.json data.
- */
-export function buildGraph(topology, options = {}) {
-  const weights = { ...DEFAULT_WEIGHTS, ...(options.weights || {}) };
-  const maxDomHops = options.maxDomHops ?? MAX_DOM_HOPS;
-  const visualRadius = options.visualRadius ?? VISUAL_RADIUS;
-  const maxClassFrequencyRatio = options.maxClassFrequencyRatio ?? MAX_CLASS_FREQUENCY_RATIO;
-  const maxWeakEdgesPerNode = options.maxWeakEdgesPerNode ?? MAX_WEAK_EDGES_PER_NODE;
-  const excludeBody = options.excludeBody ?? true;
+  // Platform-aware weight renormalization
+  const effectiveWeights = renormalizeWeights(baseWeights, availability);
 
-  const allNodes = topology.nodes || [];
-  const excludedIds = new Set(
-    excludeBody
-      ? allNodes.filter((n) => n.parent === null || n.type === 'body').map((n) => n.id)
-      : []
-  );
+  // Score candidates directly without allocating evidence strings or giant intermediate arrays
+  const acceptedMustKeep = [];
+  const topWeakPerNode = new Map();
+  let totalWeakCandidates = 0;
 
-  // Exclude root <body> super-hub from clustering while normalizing top-level children's parent to null
-  const nodes = allNodes
-    .filter((n) => !excludedIds.has(n.id))
-    .map((n) => (excludedIds.has(n.parent) ? { ...n, parent: null } : n));
-  const rawEdges = (topology.edges || []).filter(
-    (e) => !excludedIds.has(e.source) && !excludedIds.has(e.target)
-  );
-  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  for (const entry of candidates.values()) {
+    const hierarchyScore =
+      entry.treeDist <= maxTreeDistance ? 1 / entry.treeDist : 0;
+
+    const toksA = filteredTokensByNode.get(entry.a);
+    const toksB = filteredTokensByNode.get(entry.b);
+    let sharedTokenCount = 0;
+    let tokenShareScore = 0;
+    if (toksA && toksB) {
+      for (let i = 0; i < toksA.length; i += 1) {
+        if (toksB.includes(toksA[i])) sharedTokenCount += 1;
+      }
+      if (sharedTokenCount > 0) {
+        const union = toksA.length + toksB.length - sharedTokenCount;
+        tokenShareScore = union > 0 ? sharedTokenCount / union : 0;
+      }
+    }
+
+    const hasEvent = (entry.flags & FLAG_EVENT) !== 0;
+    const eventScore = hasEvent ? 1 : 0;
+
+    const statesA = stateKeysByNode.get(entry.a);
+    const statesB = stateKeysByNode.get(entry.b);
+    let sharedStateCount = 0;
+    let dataScore = (entry.flags & FLAG_DATA) !== 0 ? 1 : 0;
+    if (dataScore === 0 && statesA && statesB) {
+      for (let i = 0; i < statesA.length; i += 1) {
+        if (statesB.includes(statesA[i])) sharedStateCount += 1;
+      }
+      if (sharedStateCount > 0) {
+        const union = statesA.length + statesB.length - sharedStateCount;
+        dataScore = union > 0 ? sharedStateCount / union : 0;
+      }
+    }
+
+    const spatialScore =
+      Number.isFinite(entry.spatialGapPx) && entry.spatialGapPx <= cellSizePx
+        ? Math.max(0, 1 - entry.spatialGapPx / cellSizePx)
+        : 0;
+
+    const w1s = effectiveWeights.w1 * hierarchyScore;
+    const w2s = effectiveWeights.w2 * tokenShareScore;
+    const w3s = effectiveWeights.w3 * eventScore;
+    const w4s = effectiveWeights.w4 * dataScore;
+    const w5s = effectiveWeights.w5 * spatialScore;
+
+    const weight = clampUnit(w1s + w2s + w3s + w4s + w5s);
+    if (weight <= 0) continue;
+
+    let dominantType = 'hierarchy';
+    let bestScore = w1s;
+    if (w2s > bestScore) { bestScore = w2s; dominantType = 'tokenShare'; }
+    if (w3s > bestScore) { bestScore = w3s; dominantType = 'eventBinding'; }
+    if (w4s > bestScore) { bestScore = w4s; dominantType = 'dataBinding'; }
+    if (w5s > bestScore) { dominantType = 'spatialNear'; }
+
+    const isMustKeep =
+      (entry.flags & (FLAG_HIERARCHY_DIRECT | FLAG_EVENT | FLAG_DATA)) !== 0 ||
+      dominantType === 'hierarchy' ||
+      dominantType === 'eventBinding' ||
+      dominantType === 'dataBinding';
+
+    const record = {
+      entry,
+      type: dominantType,
+      weight,
+      sharedTokenCount,
+      sharedStateCount,
+      hierarchyScore,
+      spatialScore
+    };
+
+    if (isMustKeep) {
+      acceptedMustKeep.push(record);
+    } else {
+      totalWeakCandidates += 1;
+      pushTopWeak(topWeakPerNode, entry.a, record, maxWeakEdgesPerNode);
+      pushTopWeak(topWeakPerNode, entry.b, record, maxWeakEdgesPerNode);
+    }
+  }
+
+  // Deduplicate retained top-6 weak edges per node
+  const acceptedWeakSet = new Set();
+  for (const list of topWeakPerNode.values()) {
+    for (let i = 0; i < list.length; i += 1) {
+      acceptedWeakSet.add(list[i]);
+    }
+  }
+  topWeakPerNode.clear();
+  const cappedWeakEdges = Math.max(0, totalWeakCandidates - acceptedWeakSet.size);
 
   const graph = new UndirectedGraph({ multi: false, allowSelfLoops: false });
-  for (const node of nodes) {
-    graph.addNode(node.id, {
-      ...node,
-      label: formatNodeLabel(node)
+  for (let i = 0; i < nodes.length; i += 1) {
+    const n = nodes[i];
+    graph.addNode(n.id, {
+      id: n.id,
+      role: n.role,
+      label: formatNodeLabel(n),
+      path: n.path,
+      isVisible: n.isVisible
     });
   }
 
-  const { candidates, nodeClasses, ignoredClasses } = generateCandidates(
-    nodes,
-    rawEdges,
-    nodeMap,
-    maxDomHops,
-    visualRadius,
-    maxClassFrequencyRatio
-  );
+  const builtEdges = [];
+  const edgeCountsByType = {
+    hierarchy: 0,
+    tokenShare: 0,
+    eventBinding: 0,
+    dataBinding: 0,
+    spatialNear: 0
+  };
+  let edgeIdx = 1;
 
-  const scoredEdges = [];
-  let candidateIdx = 1;
-  for (const entry of candidates.values()) {
+  const emitEdge = (rec) => {
+    const { entry } = rec;
     const nodeA = nodeMap.get(entry.a);
     const nodeB = nodeMap.get(entry.b);
     const labelA = formatNodeLabel(nodeA);
     const labelB = formatNodeLabel(nodeB);
+    const hasEvent = (entry.flags & FLAG_EVENT) !== 0;
+    const hasData = (entry.flags & FLAG_DATA) !== 0;
+    const isBehavioral =
+      (entry.flags & FLAG_BEHAVIORAL) !== 0 ||
+      (hasEvent && (hasBehavioralEvent(nodeA) || hasBehavioralEvent(nodeB)));
+    const hasStatic =
+      (entry.flags & FLAG_HIERARCHY_DIRECT) !== 0 ||
+      rec.sharedTokenCount > 0 ||
+      hasEvent ||
+      hasData ||
+      rec.sharedStateCount > 0;
+    const confidence = isBehavioral ? 'behavioral' : hasStatic ? 'static' : 'inferred';
 
-    // 1. domProximity in [0, 1]
-    const domProximity =
-      entry.domHops <= maxDomHops && Number.isFinite(entry.domHops)
-        ? 1 / entry.domHops
-        : 0;
-
-    // 2. classOverlap (Jaccard similarity) in [0, 1]
-    const setA = nodeClasses.get(entry.a);
-    const setB = nodeClasses.get(entry.b);
-    const sharedClasses = [];
-    for (const cls of setA) {
-      if (setB.has(cls)) sharedClasses.push(cls);
+    const evidence = [];
+    if ((entry.flags & FLAG_HIERARCHY_DIRECT) !== 0) {
+      evidence.push(`Direct parent-child hierarchy between ${labelA} and ${labelB}`);
+    } else if (rec.hierarchyScore > 0) {
+      evidence.push(`Adjacent siblings: ${labelA} and ${labelB}`);
     }
-    const unionSize = setA.size + setB.size - sharedClasses.length;
-    const classOverlap = unionSize > 0 ? sharedClasses.length / unionSize : 0;
-
-    // 3. eventReference in {0, 1}
-    const eventReference = entry.eventEvidence.length > 0 ? 1 : 0;
-
-    // 4. dataBinding in {0, 1}
-    const dataBinding = entry.dataEvidence.length > 0 ? 1 : 0;
-
-    // 5. visualProximity in [0, 1] (only visible non-root boxes within tight radius)
-    let gap = entry.visualGap;
-    if (
-      !Number.isFinite(gap) &&
-      nodeA.isVisible &&
-      nodeB.isVisible &&
-      nodeA.parent !== null &&
-      nodeB.parent !== null &&
-      hasPositiveBox(nodeA) &&
-      hasPositiveBox(nodeB)
-    ) {
-      gap = boxGap(nodeA.boundingBox, nodeB.boundingBox);
+    if (rec.sharedTokenCount > 0) {
+      const toksA = filteredTokensByNode.get(entry.a);
+      const toksB = filteredTokensByNode.get(entry.b);
+      const shared = toksA.filter((t) => toksB.includes(t)).slice(0, 4);
+      evidence.push(`${labelA} and ${labelB} share token(s): ${shared.join(', ')}`);
     }
-    const visualProximity =
-      Number.isFinite(gap) && gap <= visualRadius
-        ? 1 - gap / visualRadius
-        : 0;
-
-    const weighted = {
-      domParent: weights.domProximity * domProximity,
-      classShare: weights.classOverlap * classOverlap,
-      eventBinding: weights.eventReference * eventReference,
-      dataBinding: weights.dataBinding * dataBinding,
-      visualNear: weights.visualProximity * visualProximity
-    };
-
-    const weight = round4(
-      weighted.domParent +
-      weighted.classShare +
-      weighted.eventBinding +
-      weighted.dataBinding +
-      weighted.visualNear
-    );
-
-    if (weight <= 0) continue;
-
-    // Dominant edge type based on highest weighted signal contribution
-    let dominantType = 'domParent';
-    let bestScore = -1;
-    for (const [edgeType, score] of Object.entries(weighted)) {
-      if (score > bestScore) {
-        bestScore = score;
-        dominantType = edgeType;
+    if (entry.eventEv) {
+      for (let i = 0; i < entry.eventEv.length && evidence.length < 4; i += 1) {
+        evidence.push(entry.eventEv[i]);
       }
     }
-
-    const hasStaticEvidence =
-      entry.domParentEdge ||
-      sharedClasses.length > 0 ||
-      eventReference > 0 ||
-      dataBinding > 0;
-    const confidence = hasStaticEvidence ? 'static' : 'inferred';
-
-    const evidenceSet = new Set();
-    if (entry.domParentEdge) {
-      evidenceSet.add(`Direct DOM parent-child relationship between ${labelA} and ${labelB}`);
-    } else if (domProximity > 0) {
-      evidenceSet.add(`${labelA} and ${labelB} are ${entry.domHops} DOM hops apart`);
+    if (entry.dataEv) {
+      for (let i = 0; i < entry.dataEv.length && evidence.length < 4; i += 1) {
+        evidence.push(entry.dataEv[i]);
+      }
+    } else if (rec.sharedStateCount > 0) {
+      const sA = stateKeysByNode.get(entry.a);
+      const sB = stateKeysByNode.get(entry.b);
+      const shared = sA.filter((k) => sB.includes(k)).slice(0, 3);
+      evidence.push(`${labelA} and ${labelB} share state key(s): ${shared.join(', ')}`);
     }
-    if (sharedClasses.length > 0) {
-      evidenceSet.add(
-        `${labelA} and ${labelB} share CSS class(es): ${sharedClasses.map((c) => `.${c}`).join(', ')}`
-      );
-    }
-    for (const ev of entry.eventEvidence) evidenceSet.add(ev);
-    for (const ev of entry.dataEvidence) evidenceSet.add(ev);
-    if (visualProximity > 0) {
-      const ca = boxCenter(nodeA.boundingBox);
-      const cb = boxCenter(nodeB.boundingBox);
-      const centerDist = Math.round(Math.hypot(ca.x - cb.x, ca.y - cb.y));
-      evidenceSet.add(
-        `${labelA} and ${labelB} are visually near (box gap ${Math.round(gap)}px, center distance ${centerDist}px)`
+    if (rec.spatialScore > 0 && evidence.length < 4) {
+      evidence.push(
+        `${labelA} and ${labelB} are spatially near (gap ${Math.round(entry.spatialGapPx)}px)`
       );
     }
 
-    const isDirectDom = entry.domParentEdge;
-    const isMustKeep = isDirectDom || eventReference > 0 || dataBinding > 0;
-
-    scoredEdges.push({
-      sortKey: candidateIdx,
-      source: entry.a,
-      target: entry.b,
-      type: dominantType,
-      weight,
-      confidence,
-      evidence: [...evidenceSet],
-      signals: {
-        domProximity: round4(domProximity),
-        classOverlap: round4(classOverlap),
-        eventReference,
-        dataBinding,
-        visualProximity: round4(visualProximity)
-      },
-      isMustKeep
-    });
-    candidateIdx += 1;
-  }
-
-  // Keep all direct domParent (distance 1), eventBinding, and dataBinding edges.
-  // Also keep distance-2 domParent edges, while capping weaker classShare and visualNear
-  // edges to the top-N strongest neighbors per node.
-  const builtEdges = [];
-  const edgeCountsByType = {
-    domParent: 0,
-    classShare: 0,
-    eventBinding: 0,
-    dataBinding: 0,
-    visualNear: 0
-  };
-  const weakCounts = {
-    classShare: new Map(),
-    visualNear: new Map()
-  };
-  let cappedWeakEdges = 0;
-
-  const mustKeepEdges = [];
-  const weakEdges = [];
-  for (const edge of scoredEdges) {
-    if (edge.isMustKeep || edge.type === 'domParent') {
-      mustKeepEdges.push(edge);
-    } else if (edge.type === 'classShare' || edge.type === 'visualNear') {
-      weakEdges.push(edge);
-    } else {
-      mustKeepEdges.push(edge);
-    }
-  }
-
-  weakEdges.sort((a, b) => b.weight - a.weight || a.sortKey - b.sortKey);
-
-  const acceptedEdges = [...mustKeepEdges];
-  for (const edge of weakEdges) {
-    const bucket = weakCounts[edge.type];
-    const countA = bucket.get(edge.source) || 0;
-    const countB = bucket.get(edge.target) || 0;
-    if (countA < maxWeakEdgesPerNode && countB < maxWeakEdgesPerNode) {
-      bucket.set(edge.source, countA + 1);
-      bucket.set(edge.target, countB + 1);
-      acceptedEdges.push(edge);
-    } else {
-      cappedWeakEdges += 1;
-    }
-  }
-
-  acceptedEdges.sort((a, b) => a.sortKey - b.sortKey);
-
-  let edgeIdx = 1;
-  for (const raw of acceptedEdges) {
     const edgeRecord = {
       id: `edge-${edgeIdx}`,
-      source: raw.source,
-      target: raw.target,
-      type: raw.type,
-      weight: raw.weight,
-      confidence: raw.confidence,
-      evidence: raw.evidence,
-      signals: raw.signals
+      source: entry.a,
+      target: entry.b,
+      type: rec.type,
+      weight: rec.weight,
+      confidence,
+      evidence
     };
     edgeIdx += 1;
 
-    graph.addEdgeWithKey(edgeRecord.id, edgeRecord.source, edgeRecord.target, edgeRecord);
+    graph.addEdgeWithKey(edgeRecord.id, edgeRecord.source, edgeRecord.target, {
+      weight: edgeRecord.weight
+    });
     builtEdges.push(edgeRecord);
     edgeCountsByType[edgeRecord.type] += 1;
-  }
+  };
+
+  for (let i = 0; i < acceptedMustKeep.length; i += 1) emitEdge(acceptedMustKeep[i]);
+  for (const rec of acceptedWeakSet) emitEdge(rec);
+
+  const candidatePairs = candidates.size;
+  candidates.clear();
 
   const totalPossiblePairs = (nodes.length * (nodes.length - 1)) / 2;
-  const candidatePairs = candidates.size;
-  const preFilterSavingsPct =
+  const prunedPercent =
     totalPossiblePairs > 0
       ? round4(((totalPossiblePairs - candidatePairs) / totalPossiblePairs) * 100)
       : 0;
@@ -477,23 +644,28 @@ export function buildGraph(topology, options = {}) {
   return {
     graph,
     nodes,
+    excludedRootNodes,
     edges: builtEdges,
     stats: {
       totalPossiblePairs,
       candidatePairs,
-      preFilterSavingsPct,
+      prunedPercent,
       cappedWeakEdges,
-      ignoredClasses,
+      ignoredTokens,
       edgeCount: builtEdges.length,
       edgeCountsByType,
-      weights,
-      maxDomHops,
-      visualRadius,
-      maxClassFrequencyRatio,
+      baseWeights,
+      effectiveWeights,
+      availability,
+      maxTreeDistance,
+      spatialCellSizePx: cellSizePx,
+      spatialMaxChecksPerNode: spatialMaxChecks,
+      maxTokenFrequencyAbsolute: maxTokenAbsolute,
+      maxTokenFrequencyRatio: maxTokenRatio,
+      maxTokenNeighborsPerNode: maxTokenNeighbors,
       maxWeakEdgesPerNode
     }
   };
 }
 
-// Allow direct lookup reuse
 export { pairKey, formatNodeLabel };

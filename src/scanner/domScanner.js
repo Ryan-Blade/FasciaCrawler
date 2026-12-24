@@ -8,6 +8,8 @@ import { chromium } from 'playwright';
 const VIEWPORT = { width: 1280, height: 900 };
 const DEFAULT_INPUT = 'fixtures/sample.html';
 const DEFAULT_OUTPUT = 'output/topology.json';
+const DEFAULT_MAX_NODES = 4000;
+const LEAF_NOISE_DOC_THRESHOLD = 2000;
 const MAX_EXTERNAL_SCRIPT_BYTES = 250 * 1024;
 const REMOTE_GOTO_TIMEOUT_MS = 25000;
 const REMOTE_SETTLE_WAIT_MS = 800;
@@ -16,9 +18,9 @@ const BLOCKED_RESOURCE_TYPES = new Set(['media', 'websocket']);
 const VIDEO_URL_RE = /\.(mp4|webm|m3u8|mov|avi|ogg|mkv)(\?|$)/i;
 const SKIP_SCRIPT_URL_RE = /(google-analytics|googletagmanager|gtag|analytics|doubleclick|facebook\.net|connect\.facebook|hotjar|segment\.io|clarity\.ms|sentry|mixpanel|amplitude|intercom|adsbygoogle|telemetry|beacon)/i;
 
-// Starting weights from docs/STRATUM_SPEC.md
+// Starting weights from docs/STRATUM.md
 const EDGE_WEIGHTS = {
-  domParent: 0.30,
+  hierarchy: 0.30,
   eventBinding: 0.25,
   dataBinding: 0.15
 };
@@ -76,9 +78,10 @@ function matchesSimpleSelector(node, selector, nodeMap) {
   if (!trimmed) return false;
 
   if (trimmed === 'document' || trimmed === 'window') {
-    return node.parent === null;
+    return node.parentId === null;
   }
 
+  const attrs = node.platformRaw.attributes;
   let rest = trimmed;
 
   // Attribute selectors: [attr] or [attr="val"]
@@ -96,15 +99,14 @@ function matchesSimpleSelector(node, selector, nodeMap) {
   // ID selector
   const idMatch = rest.match(/#([A-Za-z0-9_-]+)/);
   if (idMatch) {
-    if (node.attributes.id !== idMatch[1]) return false;
+    if (attrs.id !== idMatch[1]) return false;
     rest = rest.replace(idMatch[0], '');
   }
 
   // Class selectors
   const classMatches = [...rest.matchAll(/\.([A-Za-z0-9_-]+)/g)];
   if (classMatches.length > 0) {
-    const classList = (node.attributes.class || '').split(/\s+/).filter(Boolean);
-    const classSet = new Set(classList);
+    const classSet = new Set(node.signals.tokens);
     for (const m of classMatches) {
       if (!classSet.has(m[1])) return false;
     }
@@ -114,12 +116,12 @@ function matchesSimpleSelector(node, selector, nodeMap) {
   // Tag selector (ignore pseudo-classes for simple static matching)
   const tagPart = rest.replace(/:[A-Za-z0-9_-]+(\([^)]*\))?/g, '').trim();
   if (tagPart && tagPart !== '*') {
-    if (node.type !== tagPart.toLowerCase()) return false;
+    if (node.platformRaw.tag !== tagPart.toLowerCase()) return false;
   }
 
   for (const check of attrChecks) {
-    if (!(check.name in node.attributes)) return false;
-    if (check.hasValue && node.attributes[check.name] !== check.value) return false;
+    if (!(check.name in attrs)) return false;
+    if (check.hasValue && attrs[check.name] !== check.value) return false;
   }
 
   // Avoid unused parameter warning if future combinators inspect nodeMap
@@ -146,7 +148,7 @@ function resolveSelectorToNodeIds(selector, nodes, nodeMap) {
       while (idx >= 0 && ok) {
         if (tokens[idx] === '>') {
           idx -= 1;
-          const parent = cursor.parent ? nodeMap.get(cursor.parent) : null;
+          const parent = cursor.parentId ? nodeMap.get(cursor.parentId) : null;
           if (!parent || !matchesSimpleSelector(parent, tokens[idx], nodeMap)) {
             ok = false;
           } else {
@@ -154,7 +156,7 @@ function resolveSelectorToNodeIds(selector, nodes, nodeMap) {
             idx -= 1;
           }
         } else {
-          let parent = cursor.parent ? nodeMap.get(cursor.parent) : null;
+          let parent = cursor.parentId ? nodeMap.get(cursor.parentId) : null;
           let found = false;
           while (parent) {
             if (matchesSimpleSelector(parent, tokens[idx], nodeMap)) {
@@ -162,7 +164,7 @@ function resolveSelectorToNodeIds(selector, nodes, nodeMap) {
               found = true;
               break;
             }
-            parent = parent.parent ? nodeMap.get(parent.parent) : null;
+            parent = parent.parentId ? nodeMap.get(parent.parentId) : null;
           }
           if (!found) {
             ok = false;
@@ -188,7 +190,7 @@ function findClosestAncestorIds(nodeIds, selector, nodeMap) {
         result.add(cursor.id);
         break;
       }
-      cursor = cursor.parent ? nodeMap.get(cursor.parent) : null;
+      cursor = cursor.parentId ? nodeMap.get(cursor.parentId) : null;
     }
   }
   return [...result];
@@ -196,10 +198,7 @@ function findClosestAncestorIds(nodeIds, selector, nodeMap) {
 
 function formatNodeLabel(node) {
   if (!node) return 'unknown';
-  if (node.attributes.id) return `#${node.attributes.id}`;
-  const firstClass = (node.attributes.class || '').split(/\s+/).filter(Boolean)[0];
-  if (firstClass) return `${node.type}.${firstClass}`;
-  return node.domPath;
+  return node.label || node.path || 'unknown';
 }
 
 /**
@@ -349,7 +348,7 @@ function analyzeScripts(scripts, nodes, nodeMap) {
       if (!expr) return { selector: null, nodeIds: [] };
       if (expr.type === 'Identifier') {
         if (expr.name === 'document' || expr.name === 'window') {
-          const root = nodes.find((n) => n.parent === null);
+          const root = nodes.find((n) => n.parentId === null);
           return { selector: expr.name, nodeIds: root ? [root.id] : [] };
         }
         const bound = localEnv.get(expr.name) || globalDomEnv.get(expr.name);
@@ -689,7 +688,7 @@ function analyzeScripts(scripts, nodes, nodeMap) {
     return { domRefs, domWrites, stateReads, stateWrites, calledFns };
   }
 
-  // Attach static eventListeners & build eventBinding edges
+  // Attach static signals.events & build eventBinding edges
   const eventBindingMap = new Map(); // `${src}->${dst}` -> { source, target, evidence: Set }
 
   // Track shared state readers and writers per state variable:
@@ -702,6 +701,11 @@ function analyzeScripts(scripts, nodes, nodeMap) {
     const bucket = stateAccess.get(stateName)[role];
     if (!bucket.has(nodeId)) bucket.set(nodeId, new Set());
     for (const p of props) bucket.get(nodeId).add(p);
+
+    const node = nodeMap.get(nodeId);
+    if (node && !node.signals.stateKeys.includes(stateName)) {
+      node.signals.stateKeys.push(stateName);
+    }
   };
 
   for (const rec of listenerRecords) {
@@ -720,11 +724,11 @@ function analyzeScripts(scripts, nodes, nodeMap) {
       const directSummary = analyzeBody(rec.handlerNode.body || rec.handlerNode, scopedEnv);
       const full = mergeTransitive(directSummary);
 
-      const exists = srcNode.eventListeners.some(
+      const exists = srcNode.signals.events.some(
         (l) => l.type === rec.eventType && l.confidence === 'static'
       );
       if (!exists) {
-        srcNode.eventListeners.push({ type: rec.eventType, confidence: 'static' });
+        srcNode.signals.events.push({ type: rec.eventType, confidence: 'static' });
       }
 
       // Emit eventBinding edges from listener target to referenced/mutated elements
@@ -884,9 +888,16 @@ function isJavaScriptResponse(response) {
   }
 }
 
-async function scanDom(inputArg, outputArg) {
+async function scanDom(inputArg, outputArg, maxNodesOverride = null) {
   const isRemoteUrl = isHttpUrl(inputArg);
   const outputPath = resolveOutputPath(outputArg);
+  const envCap = Number(process.env.STRATUM_MAX_NODES);
+  const maxNodes =
+    Number.isInteger(maxNodesOverride) && maxNodesOverride > 0
+      ? maxNodesOverride
+      : Number.isInteger(envCap) && envCap > 0
+        ? envCap
+        : DEFAULT_MAX_NODES;
 
   let targetUrl;
   let sourceLabel;
@@ -996,16 +1007,168 @@ async function scanDom(inputArg, outputArg) {
       ]);
     }
 
-    const { nodes, scripts, totalElementsSeen, skippedWrappers, skippedHidden } = await page.evaluate(() => {
+    const {
+      nodes,
+      scripts,
+      styles,
+      totalElementsSeen,
+      totalRawNodes,
+      skippedWrappers,
+      skippedHidden,
+      skippedLeafNoise
+    } = await page.evaluate(
+      ({ maxNodesCap, leafNoiseThreshold }) => {
       const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT']);
       const WRAPPER_TAGS = new Set(['div', 'span']);
+      const LEAF_NOISE_TAGS = new Set(['sup', 'sub', 'b', 'i', 'em', 'strong', 'small', 'br', 'wbr', 'cite']);
+      const SUBTREE_NOISE_TAGS = new Set(['sup', 'cite']);
+      const STRUCTURAL_TAGS = new Set(['nav', 'footer', 'header', 'main', 'aside', 'section', 'article', 'form', 'table', 'ul', 'ol']);
+      const HEADING_TAGS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
       const MODAL_DRAWER_RE = /modal|drawer/i;
 
+      const totalDocElements = document.getElementsByTagName('*').length;
+      const isLargeDocument = totalDocElements > leafNoiseThreshold;
+
       const collectedNodes = [];
+      const collectedById = new Map();
+      const depthById = new Map();
       let nextId = 1;
       let totalSeen = 0;
       let wrappersSkipped = 0;
       let hiddenSkipped = 0;
+      let leafNoiseSkipped = 0;
+
+      const ARIA_ROLE_MAP = {
+        button: 'button',
+        menuitem: 'button',
+        menuitemcheckbox: 'button',
+        menuitemradio: 'button',
+        tab: 'button',
+        switch: 'button',
+        link: 'link',
+        textbox: 'input',
+        searchbox: 'input',
+        combobox: 'input',
+        listbox: 'input',
+        spinbutton: 'input',
+        checkbox: 'input',
+        radio: 'input',
+        slider: 'input',
+        heading: 'heading',
+        img: 'image',
+        figure: 'image',
+        'graphics-document': 'image',
+        list: 'list',
+        menu: 'list',
+        menubar: 'list',
+        tablist: 'list',
+        tree: 'list',
+        grid: 'list',
+        listitem: 'listItem',
+        treeitem: 'listItem',
+        option: 'listItem',
+        dialog: 'dialog',
+        alertdialog: 'dialog',
+        navigation: 'nav',
+        nav: 'nav',
+        contentinfo: 'footer',
+        footer: 'footer',
+        status: 'text',
+        alert: 'text',
+        tooltip: 'text'
+      };
+
+      const TAG_ROLE_MAP = {
+        button: 'button',
+        summary: 'button',
+        a: 'link',
+        input: 'input',
+        textarea: 'input',
+        select: 'input',
+        h1: 'heading',
+        h2: 'heading',
+        h3: 'heading',
+        h4: 'heading',
+        h5: 'heading',
+        h6: 'heading',
+        img: 'image',
+        picture: 'image',
+        svg: 'image',
+        canvas: 'image',
+        video: 'image',
+        audio: 'image',
+        figure: 'image',
+        ul: 'list',
+        ol: 'list',
+        dl: 'list',
+        menu: 'list',
+        datalist: 'list',
+        li: 'listItem',
+        dt: 'listItem',
+        dd: 'listItem',
+        option: 'listItem',
+        dialog: 'dialog',
+        nav: 'nav',
+        footer: 'footer',
+        p: 'text',
+        span: 'text',
+        label: 'text',
+        strong: 'text',
+        em: 'text',
+        b: 'text',
+        i: 'text',
+        small: 'text',
+        code: 'text',
+        pre: 'text',
+        blockquote: 'text',
+        cite: 'text',
+        time: 'text',
+        mark: 'text',
+        sub: 'text',
+        sup: 'text',
+        abbr: 'text',
+        q: 'text',
+        figcaption: 'text',
+        caption: 'text',
+        legend: 'text',
+        output: 'text'
+      };
+
+      function normalizeRole(el, tag, attrs, directText) {
+        const ariaRole = (attrs.role || '').trim().toLowerCase().split(/\s+/)[0];
+        if (ariaRole && ARIA_ROLE_MAP[ariaRole]) {
+          return ARIA_ROLE_MAP[ariaRole];
+        }
+        if ((attrs['aria-modal'] || '').trim().toLowerCase() === 'true') {
+          return 'dialog';
+        }
+        if (tag === 'input') {
+          const inputType = (attrs.type || '').trim().toLowerCase();
+          if (inputType === 'button' || inputType === 'submit' || inputType === 'reset') {
+            return 'button';
+          }
+          return 'input';
+        }
+        if (TAG_ROLE_MAP[tag]) {
+          return TAG_ROLE_MAP[tag];
+        }
+        if (el.children.length === 0 && directText !== '') {
+          return 'text';
+        }
+        return 'container';
+      }
+
+      function getTokens(el) {
+        const raw = el.getAttribute('class') || '';
+        const parts = raw.trim().split(/\s+/).filter(Boolean);
+        return [...new Set(parts)];
+      }
+
+      function buildLabel(tag, attrs, tokens, domPath) {
+        if (attrs.id && attrs.id.trim() !== '') return `#${attrs.id.trim()}`;
+        if (tokens.length > 0) return `${tag}.${tokens[0]}`;
+        return domPath || tag;
+      }
 
       function getDirectText(el) {
         let text = '';
@@ -1050,60 +1213,20 @@ async function scanDom(inputArg, outputArg) {
         return `.${CSS.escape(cls)}`;
       }
 
-      function computeDomPath(el) {
-        const segments = [];
-        let cursor = el;
-        while (cursor && cursor.nodeType === Node.ELEMENT_NODE) {
-          const tag = cursor.tagName.toLowerCase();
-          if (cursor.id) {
-            segments.unshift(`${tag}${escapeIdSelector(cursor.id)}`);
-            if (tag === 'body') break;
-          } else {
-            const cls = (cursor.getAttribute('class') || '').trim().split(/\s+/).filter(Boolean)[0];
-            let seg = cls ? `${tag}${escapeClassSelector(cls)}` : tag;
-            const parent = cursor.parentElement;
-            if (parent) {
-              const sameTagSiblings = Array.from(parent.children).filter(
-                (sib) => sib.tagName === cursor.tagName
-              );
-              if (sameTagSiblings.length > 1) {
-                const index = sameTagSiblings.indexOf(cursor) + 1;
-                seg += `:nth-of-type(${index})`;
-              }
-            }
-            segments.unshift(seg);
-          }
-          if (tag === 'body') break;
-          cursor = cursor.parentElement;
-        }
-        return segments.join(' > ');
+      function roundFinite(val) {
+        return Number.isFinite(val) ? Math.round(val * 100) / 100 : 0;
       }
 
-      function round2(val) {
-        return Math.round(val * 100) / 100;
-      }
-
-      function checkVisibility(el, rect, style) {
-        if (
-          style.display === 'none' ||
-          style.visibility === 'hidden' ||
-          style.visibility === 'collapse' ||
-          parseFloat(style.opacity) === 0 ||
-          (rect.width === 0 && rect.height === 0)
-        ) {
-          return false;
+      function buildPathSegment(el, tag, attrs, tokens, sameTagIndex, sameTagCount) {
+        if (attrs.id && attrs.id.trim() !== '') {
+          return `${tag}${escapeIdSelector(attrs.id.trim())}`;
         }
-
-        // Check whether any ancestor has opacity: 0
-        let anc = el.parentElement;
-        while (anc && anc !== document.documentElement) {
-          const ancStyle = window.getComputedStyle(anc);
-          if (parseFloat(ancStyle.opacity) === 0 || ancStyle.display === 'none') {
-            return false;
-          }
-          anc = anc.parentElement;
+        const cls = tokens[0];
+        let seg = cls ? `${tag}${escapeClassSelector(cls)}` : tag;
+        if (sameTagCount > 1) {
+          seg += `:nth-of-type(${sameTagIndex})`;
         }
-        return true;
+        return seg;
       }
 
       function shouldKeepHidden(el) {
@@ -1125,15 +1248,68 @@ async function scanDom(inputArg, outputArg) {
         return el.children.length === 1;
       }
 
-      function walkElement(el, parentId) {
+      function isFormattingLeafNoise(el, tag, attrs, tokens) {
+        if (!isLargeDocument) return { skipNode: false, skipSubtree: false };
+        if (attrs.id && attrs.id.trim() !== '') return { skipNode: false, skipSubtree: false };
+        if (hasInlineEventHandler(el)) return { skipNode: false, skipSubtree: false };
+
+        if (LEAF_NOISE_TAGS.has(tag)) {
+          return {
+            skipNode: true,
+            skipSubtree: SUBTREE_NOISE_TAGS.has(tag) || el.children.length === 0
+          };
+        }
+
+        if (tag === 'span' && tokens.length === 0 && !hasDataAttribute(el)) {
+          return { skipNode: true, skipSubtree: false };
+        }
+
+        return { skipNode: false, skipSubtree: false };
+      }
+
+      function walkElement(el, parentId, parentPath, ancestorHidden, depth, sameTagIndex, sameTagCount) {
         if (SKIP_TAGS.has(el.tagName)) return;
         totalSeen += 1;
 
-        const rect = el.getBoundingClientRect();
+        const tag = el.tagName.toLowerCase();
+        const isSvg = tag === 'svg';
+        const attrs = getAttributes(el);
+        const tokens = getTokens(el);
+
+        const noise = isFormattingLeafNoise(el, tag, attrs, tokens);
+        if (noise.skipNode) {
+          leafNoiseSkipped += 1;
+          if (!noise.skipSubtree && !isSvg) {
+            const kids = el.children;
+            if (kids.length > 0) {
+              const tagCounts = new Map();
+              for (let i = 0; i < kids.length; i += 1) {
+                const kt = kids[i].tagName;
+                tagCounts.set(kt, (tagCounts.get(kt) || 0) + 1);
+              }
+              const tagSeen = new Map();
+              for (let i = 0; i < kids.length; i += 1) {
+                const child = kids[i];
+                const kt = child.tagName;
+                const idx = (tagSeen.get(kt) || 0) + 1;
+                tagSeen.set(kt, idx);
+                walkElement(child, parentId, parentPath, ancestorHidden, depth + 1, idx, tagCounts.get(kt));
+              }
+            }
+          }
+          return;
+        }
+
         const style = window.getComputedStyle(el);
+        const rect = el.getBoundingClientRect();
+        const selfHidden =
+          ancestorHidden ||
+          style.display === 'none' ||
+          style.visibility === 'hidden' ||
+          style.visibility === 'collapse' ||
+          parseFloat(style.opacity) === 0;
+        const isVisible = !selfHidden && (rect.width > 0 || rect.height > 0);
         const directText = getDirectText(el);
-        const isVisible = checkVisibility(el, rect, style);
-        const isSvg = el.tagName.toLowerCase() === 'svg';
 
         const skipWrapper = isEmptyStructuralWrapper(el, directText);
         const keep = !skipWrapper && (isVisible || shouldKeepHidden(el));
@@ -1143,40 +1319,64 @@ async function scanDom(inputArg, outputArg) {
           else hiddenSkipped += 1;
         }
 
+        const seg = buildPathSegment(el, tag, attrs, tokens, sameTagIndex, sameTagCount);
+        const domPath = attrs.id && attrs.id.trim() !== '' && tag === 'body'
+          ? seg
+          : parentPath
+            ? `${parentPath} > ${seg}`
+            : seg;
+
         let currentId = parentId;
         if (keep) {
           const id = `node-${nextId}`;
           nextId += 1;
 
+          const role = normalizeRole(el, tag, attrs, directText);
+          const label = buildLabel(tag, attrs, tokens, domPath);
+
+          const bounds = isVisible
+            ? {
+                x: roundFinite(rect.x),
+                y: roundFinite(rect.y),
+                w: roundFinite(rect.width),
+                h: roundFinite(rect.height)
+              }
+            : { x: 0, y: 0, w: 0, h: 0 };
+
           const record = {
             id,
-            type: el.tagName.toLowerCase(),
-            domPath: computeDomPath(el),
-            attributes: getAttributes(el),
-            textContent: directText,
-            boundingBox: {
-              x: round2(rect.x),
-              y: round2(rect.y),
-              w: round2(rect.width),
-              h: round2(rect.height)
-            },
-            computedStyle: {
-              display: style.display,
-              position: style.position,
-              color: style.color,
-              backgroundColor: style.backgroundColor,
-              fontSize: style.fontSize
-            },
+            role,
+            label,
+            path: domPath,
+            text: directText,
+            parentId,
+            childrenIds: [],
+            bounds,
             isVisible,
-            eventListeners: [],
-            parent: parentId,
-            children: []
+            signals: {
+              tokens,
+              events: [],
+              stateKeys: []
+            },
+            platformRaw: {
+              tag,
+              attributes: attrs,
+              computedStyle: {
+                display: style.display,
+                position: style.position,
+                color: style.color,
+                backgroundColor: style.backgroundColor,
+                fontSize: style.fontSize
+              }
+            }
           };
 
           collectedNodes.push(record);
+          collectedById.set(id, record);
+          depthById.set(id, depth);
           if (parentId !== null) {
-            const parentRecord = collectedNodes.find((n) => n.id === parentId);
-            if (parentRecord) parentRecord.children.push(id);
+            const parentRecord = collectedById.get(parentId);
+            if (parentRecord) parentRecord.childrenIds.push(id);
           }
           currentId = id;
         }
@@ -1184,12 +1384,84 @@ async function scanDom(inputArg, outputArg) {
         // Keep <svg> itself as a leaf node (skip children inside <svg>)
         if (isSvg) return;
 
-        for (const child of el.children) {
-          walkElement(child, currentId);
+        const kids = el.children;
+        if (kids.length === 0) return;
+        const tagCounts = new Map();
+        for (let i = 0; i < kids.length; i += 1) {
+          const kt = kids[i].tagName;
+          tagCounts.set(kt, (tagCounts.get(kt) || 0) + 1);
+        }
+        const tagSeen = new Map();
+        const nextAncestorHidden = ancestorHidden || style.display === 'none' || parseFloat(style.opacity) === 0;
+        for (let i = 0; i < kids.length; i += 1) {
+          const child = kids[i];
+          const kt = child.tagName;
+          const idx = (tagSeen.get(kt) || 0) + 1;
+          tagSeen.set(kt, idx);
+          walkElement(child, currentId, domPath, nextAncestorHidden, depth + 1, idx, tagCounts.get(kt));
         }
       }
 
-      walkElement(document.body, null);
+      walkElement(document.body, null, '', false, 0, 1, 1);
+
+      const rawNodeCount = collectedNodes.length;
+      let finalNodes = collectedNodes;
+
+      // Prioritize structural containers, interactive elements, headings, and ID/event elements
+      if (collectedNodes.length > maxNodesCap) {
+        const scored = collectedNodes.map((n, orderIdx) => {
+          let score = 0;
+          if (n.parentId === null) score = 10000;
+          else {
+            const tag = n.platformRaw.tag;
+            const attrs = n.platformRaw.attributes;
+            if (attrs.id && attrs.id.trim() !== '') score += 40;
+            for (const key of Object.keys(attrs)) {
+              if (key.toLowerCase().startsWith('on')) {
+                score += 35;
+                break;
+              }
+            }
+            if (n.role === 'button' || n.role === 'input' || n.role === 'dialog') score += 35;
+            else if (STRUCTURAL_TAGS.has(tag) || n.role === 'nav' || n.role === 'footer') score += 25;
+            else if (HEADING_TAGS.has(tag) || n.role === 'heading') score += 22;
+            else if (n.role === 'link') score += 10;
+            const depth = depthById.get(n.id) || 0;
+            score += Math.max(0, 14 - depth);
+          }
+          return { id: n.id, score, orderIdx };
+        });
+
+        scored.sort((a, b) => b.score - a.score || a.orderIdx - b.orderIdx);
+        const keepIds = new Set();
+        for (let i = 0; i < maxNodesCap; i += 1) {
+          keepIds.add(scored[i].id);
+        }
+
+        const kept = [];
+        for (let i = 0; i < collectedNodes.length; i += 1) {
+          const n = collectedNodes[i];
+          if (!keepIds.has(n.id)) continue;
+          let pid = n.parentId;
+          while (pid !== null && !keepIds.has(pid)) {
+            const parent = collectedById.get(pid);
+            pid = parent ? parent.parentId : null;
+          }
+          n.parentId = pid;
+          n.childrenIds = [];
+          kept.push(n);
+        }
+
+        const keptById = new Map(kept.map((n) => [n.id, n]));
+        for (let i = 0; i < kept.length; i += 1) {
+          const n = kept[i];
+          if (n.parentId !== null) {
+            const pRec = keptById.get(n.parentId);
+            if (pRec) pRec.childrenIds.push(n.id);
+          }
+        }
+        finalNodes = kept;
+      }
 
       const inlineScripts = Array.from(document.querySelectorAll('script'))
         .filter((s) => {
@@ -1203,27 +1475,93 @@ async function scanDom(inputArg, outputArg) {
           label: `inline script #${idx + 1}`
         }));
 
+      // Capture raw inline <style> tags and readable stylesheet rules
+      const collectedStyles = [];
+      const inlineStyleEls = new Set(Array.from(document.querySelectorAll('style')));
+      inlineStyleEls.forEach((el, idx) => {
+        const cssText = el.textContent || '';
+        const rules = [];
+        try {
+          if (el.sheet && el.sheet.cssRules) {
+            for (const rule of el.sheet.cssRules) {
+              rules.push({
+                selectorText: rule.selectorText || null,
+                cssText: rule.cssText || ''
+              });
+            }
+          }
+        } catch {
+          // Ignore unreadable inline sheet rules
+        }
+        collectedStyles.push({
+          origin: 'inline',
+          label: `inline style #${idx + 1}`,
+          cssText,
+          rules
+        });
+      });
+
+      let externalStyleIdx = 0;
+      for (const sheet of Array.from(document.styleSheets)) {
+        if (sheet.ownerNode && inlineStyleEls.has(sheet.ownerNode)) continue;
+        externalStyleIdx += 1;
+        const label = sheet.href || `stylesheet #${externalStyleIdx}`;
+        const rules = [];
+        let cssText = '';
+        try {
+          for (const rule of sheet.cssRules) {
+            rules.push({
+              selectorText: rule.selectorText || null,
+              cssText: rule.cssText || ''
+            });
+          }
+          cssText = rules.map((r) => r.cssText).join('\n');
+        } catch {
+          // Cross-origin stylesheet blocked by CORS; skip rules safely
+          continue;
+        }
+        if (rules.length > 0 || cssText.trim().length > 0) {
+          collectedStyles.push({
+            origin: sheet.href ? 'external' : 'cssom',
+            label,
+            cssText,
+            rules
+          });
+        }
+      }
+
       return {
-        nodes: collectedNodes,
+        nodes: finalNodes,
         scripts: inlineScripts,
+        styles: collectedStyles,
         totalElementsSeen: totalSeen,
+        totalRawNodes: rawNodeCount,
         skippedWrappers: wrappersSkipped,
-        skippedHidden: hiddenSkipped
+        skippedHidden: hiddenSkipped,
+        skippedLeafNoise: leafNoiseSkipped
       };
-    });
+      },
+      { maxNodesCap: maxNodes, leafNoiseThreshold: LEAF_NOISE_DOC_THRESHOLD }
+    );
+
+    const rawViewport = page.viewportSize() || VIEWPORT;
+    const viewport = {
+      w: Number.isFinite(rawViewport.width) && rawViewport.width > 0 ? rawViewport.width : VIEWPORT.width,
+      h: Number.isFinite(rawViewport.height) && rawViewport.height > 0 ? rawViewport.height : VIEWPORT.height
+    };
 
     const nodeMap = new Map(nodes.map((n) => [n.id, n]));
 
-    // Emit domParent edges
-    const domParentEdges = [];
+    // Emit hierarchy edges
+    const hierarchyEdges = [];
     for (const node of nodes) {
-      if (node.parent === null) continue;
-      const parentNode = nodeMap.get(node.parent);
-      domParentEdges.push({
-        source: node.parent,
+      if (node.parentId === null) continue;
+      const parentNode = nodeMap.get(node.parentId);
+      hierarchyEdges.push({
+        source: node.parentId,
         target: node.id,
-        type: 'domParent',
-        weight: EDGE_WEIGHTS.domParent,
+        type: 'hierarchy',
+        weight: EDGE_WEIGHTS.hierarchy,
         confidence: 'static',
         evidence: [
           `${formatNodeLabel(parentNode)} directly contains ${formatNodeLabel(node)} in the DOM tree`
@@ -1241,14 +1579,14 @@ async function scanDom(inputArg, outputArg) {
       failedScriptCount
     } = analyzeScripts(allScripts, nodes, nodeMap);
 
-    const allRawEdges = [...domParentEdges, ...eventBindingEdges, ...dataBindingEdges];
+    const allRawEdges = [...hierarchyEdges, ...eventBindingEdges, ...dataBindingEdges];
     const edges = allRawEdges.map((edge, idx) => ({
       id: `edge-${idx + 1}`,
       ...edge
     }));
 
     const edgeCountsByType = {
-      domParent: domParentEdges.length,
+      hierarchy: hierarchyEdges.length,
       eventBinding: eventBindingEdges.length,
       dataBinding: dataBindingEdges.length
     };
@@ -1256,11 +1594,13 @@ async function scanDom(inputArg, outputArg) {
     const hiddenCount = nodes.filter((n) => !n.isVisible).length;
     const output = {
       meta: {
+        schemaVersion: '2.0',
+        targetKind: 'web',
         source: sourceLabel,
+        viewport,
+        extractedAt: new Date().toISOString(),
         fileUrl: targetUrl,
         isRemoteUrl,
-        scannedAt: new Date().toISOString(),
-        viewport: VIEWPORT,
         inlineScriptCount: scripts.length,
         externalScriptCount: externalScripts.length,
         skippedExternalScriptCount,
@@ -1268,8 +1608,12 @@ async function scanDom(inputArg, outputArg) {
         failedScriptCount,
         stateObjects,
         totalElementsSeen,
+        totalRawNodes,
+        sampledNodes: nodes.length,
+        maxNodes,
         skippedWrappers,
         skippedHidden,
+        skippedLeafNoise,
         nodeCount: nodes.length,
         visibleNodeCount: nodes.length - hiddenCount,
         hiddenNodeCount: hiddenCount,
@@ -1280,28 +1624,72 @@ async function scanDom(inputArg, outputArg) {
       edges
     };
 
+    const isLargeOutput = nodes.length > 1000;
     await mkdir(path.dirname(outputPath), { recursive: true });
-    await writeFile(outputPath, JSON.stringify(output, null, 2), 'utf8');
-
-    console.log(`Scanned ${sourceLabel} -> ${path.relative(process.cwd(), outputPath)}`);
-    console.log(
-      `Elements: ${totalElementsSeen} seen -> ${nodes.length} kept (${output.meta.visibleNodeCount} visible, ${hiddenCount} hidden, ${skippedWrappers} empty wrappers skipped, ${skippedHidden} hidden skipped)`
+    await writeFile(
+      outputPath,
+      isLargeOutput ? JSON.stringify(output) : JSON.stringify(output, null, 2),
+      'utf8'
     );
-    console.log(
+
+    const bundlePath = path.join(path.dirname(outputPath), 'source-bundle.json');
+    const sourceBundle = {
+      meta: {
+        schemaVersion: '2.0',
+        targetKind: 'web',
+        source: sourceLabel,
+        fileUrl: targetUrl,
+        isRemoteUrl,
+        extractedAt: output.meta.extractedAt
+      },
+      styles,
+      scripts: allScripts.map((s) => ({
+        origin: s.origin || 'inline',
+        label: s.label || 'script',
+        code: typeof s === 'string' ? s : s.code || ''
+      }))
+    };
+    await writeFile(
+      bundlePath,
+      isLargeOutput ? JSON.stringify(sourceBundle) : JSON.stringify(sourceBundle, null, 2),
+      'utf8'
+    );
+
+    console.error(`Scanned ${sourceLabel} -> ${path.relative(process.cwd(), outputPath)}`);
+    console.error(`Saved source bundle -> ${path.relative(process.cwd(), bundlePath)} (${styles.length} stylesheets, ${sourceBundle.scripts.length} scripts)`);
+    console.error(
+      `Elements: ${totalElementsSeen} seen -> ${totalRawNodes} raw -> ${nodes.length} sampled (cap ${maxNodes}, ${output.meta.visibleNodeCount} visible, ${hiddenCount} hidden, ${skippedLeafNoise} leaf noise skipped, ${skippedWrappers} empty wrappers skipped, ${skippedHidden} hidden skipped)`
+    );
+    console.error(
       `Scripts: ${parsedScriptCount} parsed, ${failedScriptCount} failed (${scripts.length} inline, ${externalScripts.length} same-origin external, ${skippedExternalScriptCount} external skipped)`
     );
-    console.log(
-      `Edges: ${edges.length} (domParent: ${edgeCountsByType.domParent}, eventBinding: ${edgeCountsByType.eventBinding}, dataBinding: ${edgeCountsByType.dataBinding})`
+    console.error(
+      `Edges: ${edges.length} (hierarchy: ${edgeCountsByType.hierarchy}, eventBinding: ${edgeCountsByType.eventBinding}, dataBinding: ${edgeCountsByType.dataBinding})`
     );
     if (stateObjects.length > 0) {
-      console.log(`Shared state objects: ${stateObjects.join(', ')}`);
+      console.error(`Shared state objects: ${stateObjects.join(', ')}`);
     }
   } finally {
     if (browser) await browser.close().catch(() => {});
   }
 }
 
-scanDom(process.argv[2], process.argv[3]).catch((err) => {
+const cliArgs = process.argv.slice(2);
+let cliMaxNodes = null;
+const positionalArgs = [];
+for (const arg of cliArgs) {
+  if (arg.startsWith('--max-nodes=')) {
+    const parsed = Number(arg.split('=')[1]);
+    if (!Number.isInteger(parsed) || parsed <= 0) {
+      throw new Error(`Invalid --max-nodes value: ${arg}`);
+    }
+    cliMaxNodes = parsed;
+  } else {
+    positionalArgs.push(arg);
+  }
+}
+
+scanDom(positionalArgs[0], positionalArgs[1], cliMaxNodes).catch((err) => {
   console.error(err);
   process.exit(1);
 });

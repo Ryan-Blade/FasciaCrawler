@@ -1,0 +1,38 @@
+{
+  "id": "stratum-quotes-toscrape-c1-div",
+  "slug": "quotes-toscrape-c1-div",
+  "tagName": "stratum-quotes-toscrape-c1-div",
+  "sourceUrl": "https://quotes.toscrape.com/",
+  "clusterId": 1,
+  "extractorMode": "static",
+  "confidence": "static-visual-only",
+  "createdAt": "2026-12-20T14:26:34.593Z",
+  "nodeCount": 23,
+  "selectors": {
+    "roots": [
+      "body > div.container > div.row:nth-of-type(2)"
+    ],
+    "ids": [],
+    "classes": [
+      "row",
+      "col-md-4",
+      "tags-box",
+      "tag-item",
+      "tag"
+    ]
+  },
+  "stats": {
+    "cssRules": 39,
+    "customProperties": 0,
+    "resolvedCdpNodes": 129,
+    "dynamicClasses": 0,
+    "shimWrappers": 0,
+    "jsStatements": 0
+  },
+  "files": {
+    "markup": "source/markup.html",
+    "styles": "source/styles.css",
+    "behavior": "source/behavior.js",
+    "bundle": "dist/widget.bundle.js"
+  }
+}

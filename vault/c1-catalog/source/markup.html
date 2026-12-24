@@ -1,0 +1,73 @@
+<div class="nav-controls">
+      <form id="search-form" class="search-form" role="search">
+        <input id="search-input" class="search-input" type="search" name="q" placeholder="Search products..." aria-label="Search products">
+        <button id="search-submit" class="search-submit" type="submit">Search</button>
+      </form>
+
+      <button id="checkout-btn" class="checkout-btn" type="button" aria-haspopup="dialog" aria-controls="cart-drawer">
+        <span>Checkout</span>
+        <span id="cart-badge" class="cart-badge">0</span>
+      </button>
+    </div>
+
+<main id="catalog" class="catalog-section">
+    <h1 class="catalog-heading">Desk Essentials</h1>
+    <p class="catalog-subheading">Three minimalist accessories built for focused daily work.</p>
+
+    <section id="product-grid" class="product-grid" aria-label="Product catalog">
+      <article class="product-card" data-product-id="prod-lamp" data-name="Lumen Desk Lamp" data-price="64">
+        <div class="product-media">
+          <svg width="96" height="96" viewBox="0 0 96 96" aria-hidden="true">
+            <rect x="28" y="72" width="40" height="8" rx="4" fill="#1e3a8a"></rect>
+            <line x1="48" y1="72" x2="36" y2="38" stroke="#1e3a8a" stroke-width="5" stroke-linecap="round"></line>
+            <polygon points="24,42 54,18 68,32 38,52" fill="#3b82f6"></polygon>
+          </svg>
+        </div>
+        <div class="product-body">
+          <h2 class="product-title">Lumen Desk Lamp</h2>
+          <p class="product-desc">Matte aluminum task lamp with warm-to-cool dimming and weighted base.</p>
+          <div class="product-footer">
+            <span class="product-price">$64.00</span>
+            <button class="product-add-btn" type="button" data-product-id="prod-lamp">Add to Cart</button>
+          </div>
+        </div>
+      </article>
+
+      <article class="product-card" data-product-id="prod-stand" data-name="Arc Laptop Stand" data-price="49">
+        <div class="product-media">
+          <svg width="96" height="96" viewBox="0 0 96 96" aria-hidden="true">
+            <polygon points="18,68 78,68 68,74 28,74" fill="#1e3a8a"></polygon>
+            <polygon points="22,64 62,28 74,34 38,66" fill="#3b82f6"></polygon>
+            <line x1="30" y1="68" x2="58" y2="44" stroke="#1e3a8a" stroke-width="4" stroke-linecap="round"></line>
+          </svg>
+        </div>
+        <div class="product-body">
+          <h2 class="product-title">Arc Laptop Stand</h2>
+          <p class="product-desc">Anodized riser elevating 13–16 inch laptops for ergonomic eye-level posture.</p>
+          <div class="product-footer">
+            <span class="product-price">$49.00</span>
+            <button class="product-add-btn" type="button" data-product-id="prod-stand">Add to Cart</button>
+          </div>
+        </div>
+      </article>
+
+      <article class="product-card" data-product-id="prod-mat" data-name="Slate Wool Desk Mat" data-price="38">
+        <div class="product-media">
+          <svg width="96" height="96" viewBox="0 0 96 96" aria-hidden="true">
+            <rect x="14" y="30" width="68" height="36" rx="6" fill="#3b82f6"></rect>
+            <rect x="20" y="36" width="56" height="24" rx="4" fill="#1e3a8a" opacity="0.35"></rect>
+          </svg>
+        </div>
+        <div class="product-body">
+          <h2 class="product-title">Slate Wool Desk Mat</h2>
+          <p class="product-desc">Low-profile felted wool surface that dampens typing noise and organizes gear.</p>
+          <div class="product-footer">
+            <span class="product-price">$38.00</span>
+            <button class="product-add-btn" type="button" data-product-id="prod-mat">Add to Cart</button>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <p id="search-status" class="search-status" aria-live="polite"></p>
+  </main>

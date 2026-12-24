@@ -1,0 +1,63 @@
+{
+  "id": "stratum-c2-cart-drawer",
+  "slug": "c2-cart-drawer",
+  "tagName": "stratum-c2-cart-drawer",
+  "sourceUrl": "fixtures/sample.html",
+  "clusterId": 2,
+  "extractorMode": "static",
+  "confidence": "static",
+  "createdAt": "2026-12-20T14:08:24.925Z",
+  "nodeCount": 16,
+  "selectors": {
+    "roots": [
+      "#checkout-btn",
+      "body > main#catalog > section#product-grid > article.product-card:nth-of-type(1) > div.product-body:nth-of-type(2) > div.product-footer > button.product-add-btn",
+      "body > main#catalog > section#product-grid > article.product-card:nth-of-type(2) > div.product-body:nth-of-type(2) > div.product-footer > button.product-add-btn",
+      "body > main#catalog > section#product-grid > article.product-card:nth-of-type(3) > div.product-body:nth-of-type(2) > div.product-footer > button.product-add-btn",
+      "#cart-backdrop",
+      "#cart-drawer"
+    ],
+    "ids": [
+      "checkout-btn",
+      "cart-badge",
+      "cart-backdrop",
+      "cart-drawer",
+      "cart-title",
+      "cart-close-btn",
+      "cart-empty-msg",
+      "cart-items",
+      "cart-total",
+      "cart-clear-btn",
+      "cart-confirm-btn",
+      "cart-status"
+    ],
+    "classes": [
+      "checkout-btn",
+      "cart-badge",
+      "product-add-btn",
+      "cart-backdrop",
+      "cart-drawer",
+      "cart-title",
+      "cart-close-btn",
+      "cart-empty",
+      "cart-items",
+      "cart-clear-btn",
+      "cart-confirm-btn",
+      "cart-status"
+    ]
+  },
+  "stats": {
+    "cssRules": 29,
+    "customProperties": 8,
+    "resolvedCdpNodes": 22,
+    "dynamicClasses": 6,
+    "shimWrappers": 3,
+    "jsStatements": 26
+  },
+  "files": {
+    "markup": "source/markup.html",
+    "styles": "source/styles.css",
+    "behavior": "source/behavior.js",
+    "bundle": "dist/widget.bundle.js"
+  }
+}

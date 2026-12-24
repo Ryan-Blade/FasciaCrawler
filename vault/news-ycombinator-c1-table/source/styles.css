@@ -1,0 +1,76 @@
+/* Extracted by Stratum staticExtractor via CDP (11 rules, 0 custom properties) */
+
+:host {
+  display: block;
+  box-sizing: border-box;
+  font-family: Verdana, Geneva, sans-serif;
+  font-size: 10pt;
+  color: #828282;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+[data-stratum-shim="true"] {
+  display: contents;
+}
+
+td {
+  font-family:Verdana, Geneva, sans-serif;
+  font-size:10pt;
+  color:#828282;
+}
+
+.subtext {
+  font-family:Verdana, Geneva, sans-serif;
+  font-size:  7pt;
+  color:#828282;
+}
+
+a:link {
+  color:#000000;
+  text-decoration:none;
+}
+
+.subtext a:link, .subtext a:visited {
+  color:#828282;
+}
+
+.subtext a:hover {
+  text-decoration:underline;
+}
+
+.title {
+  font-family:Verdana, Geneva, sans-serif;
+  font-size: 10pt;
+  color:#828282;
+  overflow:hidden;
+}
+
+.votearrow {
+  width:      10px;
+  height:     10px;
+  border:     0px;
+  margin:     3px 2px 6px;
+  background: url("https://news.ycombinator.com/triangle.svg"), linear-gradient(transparent, transparent) no-repeat;
+  background-size: 10px;
+}
+
+.title a {
+  word-break: break-word;
+}
+
+.comhead {
+  font-family:Verdana, Geneva, sans-serif;
+  font-size:  8pt;
+  color:#828282;
+}
+
+.comhead a:link, .subtext a:visited {
+  color:#828282;
+}
+
+.comhead a:hover {
+  text-decoration:underline;
+}

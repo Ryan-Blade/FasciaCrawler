@@ -1,0 +1,223 @@
+/* Extracted by Stratum staticExtractor via CDP (30 rules, 40 custom properties) */
+
+:host {
+  display: block;
+  box-sizing: border-box;
+  color: var(--color-text-primary);
+  font-family: var(--font-family-text);
+  font-size: var(--font-size-normal);
+  line-height: var(--font-line-normal);
+  --color-text-primary: var(--csstools-light-dark-toggle-cb2b76e6-0,var(--color-black));
+  --font-family-text: "Inter",sans-serif;
+  --font-size-normal: 1rem;
+  --font-line-normal: 1.5;
+  --sidebar-list-indent-chevron: 1rem;
+  --font-weight-bold: 600;
+  --color-link-normal: var(--csstools-light-dark-toggle-ae61ee91-0,var(--color-blue-20));
+  --color-area-link: var(--color-link-normal);
+  --sidebar-chevron-crop: 0.2;
+  --sidebar-chevron-margin: 0.15;
+  --calc-margin-right: calc(var(--sidebar-list-indent-chevron)*var(--sidebar-chevron-margin));
+  --calc-margin-left: calc(var(--sidebar-list-indent-chevron)*var(--sidebar-chevron-crop)*-1);
+  --calc-width-height: calc(var(--sidebar-list-indent-chevron) - var(--calc-margin-right) - var(--calc-margin-left));
+  --sidebar-list-indent: 0.5rem;
+  --color-text-secondary: var(--csstools-light-dark-toggle-cb2b76e6-1,var(--color-gray-40));
+  --color-area-background: var(--color-background-blue);
+  --border: 2px;
+  --color-area-highlight-border: var(--color-blue-50);
+  --padding: 0.5rem;
+  --font-family-code: "JetBrains Mono",monospace;
+  --baseline-img: url("https://developer.mozilla.org/static/client/obsolete.103e80a32b90e7f1.svg");
+  --color-background-secondary: var(--csstools-light-dark-toggle-5e0f49fc-2,var(--color-gray-80));
+  --csstools-light-dark-toggle-cb2b76e6-0: var(--csstools-color-scheme--light) var(--color-white);
+  --color-black: #000;
+  --csstools-light-dark-toggle-ae61ee91-0: var(--csstools-color-scheme--light) var(--color-blue-80);
+  --color-blue-20: #044c9f;
+  --csstools-light-dark-toggle-cb2b76e6-1: var(--csstools-color-scheme--light) var(--color-gray-60);
+  --color-gray-40: #51565d;
+  --color-background-blue: var(--csstools-light-dark-toggle-5e0f49fc-7,var(--color-blue-90));
+  --color-blue-50: #0a5dbd;
+  --csstools-light-dark-toggle-5e0f49fc-2: var(--csstools-color-scheme--light) var(--color-gray-20);
+  --color-gray-80: #edeef0;
+  --csstools-color-scheme--light: initial;
+  --color-white: #fff;
+  --color-blue-80: #a4cefe;
+  --color-gray-60: #c3c7cb;
+  --csstools-light-dark-toggle-5e0f49fc-7: var(--csstools-color-scheme--light) var(--color-blue-10);
+  --color-blue-90: #ecf4fe;
+  --color-gray-20: #2d3034;
+  --color-blue-10: #072446;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+[data-stratum-shim="true"] {
+  display: contents;
+}
+
+*, ::after, ::before {
+  box-sizing:border-box;
+}
+
+.left-sidebar ol {
+  list-style:none;
+  margin:0;
+  padding:0;
+}
+
+.left-sidebar li {
+  display:block;
+  padding-left:var(--sidebar-list-indent-chevron);
+}
+
+:is(.left-sidebar li):not(:last-child) {
+  margin-bottom:.5rem;
+}
+
+.section:is(.left-sidebar li) {
+  font-weight:var(--font-weight-bold);
+  padding-left:0;
+}
+
+a {
+  color:var(--color-link-normal);
+}
+
+.left-sidebar a, .left-sidebar span:not(.sidebar-filter-mark-container) {
+  display:inline-block;
+  padding-block:.25rem;
+  vertical-align:middle;
+}
+
+.left-sidebar a {
+  color:var(--color-text-primary);
+}
+
+:is(.left-sidebar a):not(:hover) {
+  -webkit-text-decoration:none;
+  text-decoration:none;
+}
+
+:is(.left-sidebar a):hover {
+  color:var(--color-area-link);
+}
+
+.section:is(.left-sidebar li):not(:first-child) {
+  margin-top:1em;
+}
+
+.left-sidebar details {
+  width:100%;
+}
+
+:is(.left-sidebar details) summary {
+  align-items:center;
+  cursor:pointer;
+  display:flex;
+  margin-left:calc(var(--sidebar-list-indent-chevron)*-1);
+}
+
+:is(:is(.left-sidebar details) summary)::before {
+  --calc-margin-left:calc(var(--sidebar-list-indent-chevron)*var(--sidebar-chevron-crop)*-1);
+  --calc-margin-right:calc(var(--sidebar-list-indent-chevron)*var(--sidebar-chevron-margin));
+  --calc-width-height:calc(var(--sidebar-list-indent-chevron) - var(--calc-margin-right) - var(--calc-margin-left));
+  background-color:currentcolor;
+  content:"";
+  display:inline-block;
+  flex-shrink:0;
+  height:var(--calc-width-height);
+  margin-left:var(--calc-margin-left);
+  margin-right:var(--calc-margin-right);
+  mask-image:url("https://developer.mozilla.org/static/client/chevron-right.a81fc439dd5e4839.svg");
+  mask-size:cover;
+  width:var(--calc-width-height);
+}
+
+:is(.left-sidebar ol):not(:has(> li > details)) > li {
+  padding-left:var(--sidebar-list-indent);
+}
+
+.icon.icon-deprecated, .icon.icon-experimental, .icon.icon-nonstandard {
+  background-color:var(--color-text-secondary);
+  display:inline-block;
+  flex-shrink:0;
+  height:1em;
+  mask-size:cover;
+  vertical-align:middle;
+  width:1em;
+}
+
+.icon.icon-experimental {
+  mask-image:url("https://developer.mozilla.org/static/client/flask-conical.c16b3d71f14f31d1.svg");
+}
+
+.left-sidebar .icon {
+  margin-left:.5ch;
+}
+
+[open]:is(.left-sidebar details) > summary {
+  margin-bottom:.5rem;
+}
+
+:is([open]:is(.left-sidebar details) > summary)::before {
+  transform:rotate(90deg);
+}
+
+.left-sidebar em {
+  --padding:0.5rem;
+  --border:2px;
+  background-color:var(--color-area-background);
+  border-left:var(--border) solid var(--color-area-highlight-border);
+  display:block;
+  font-style:normal;
+  margin-left:calc((var(--padding) + var(--border))*-1);
+  padding-inline:var(--padding);
+}
+
+.left-sidebar code {
+  font-family:var(--font-family-code);
+  font-size:var(--font-size-normal);
+  line-height:1;
+}
+
+:is(.left-sidebar, .content-section) .icon.icon-baseline {
+  aspect-ratio:300/167;
+  background-image:var(--baseline-img);
+  background-position:50%;
+  background-repeat:no-repeat;
+  background-size:contain;
+  display:inline-block;
+  height:.8em;
+  margin-top:-.1em;
+  vertical-align:middle;
+}
+
+.discouraged:is(:is(.left-sidebar, .content-section) .icon.icon-baseline) {
+  --baseline-img:url("https://developer.mozilla.org/static/client/obsolete.103e80a32b90e7f1.svg");
+}
+
+.icon.icon-nonstandard {
+  mask-image:url("https://developer.mozilla.org/static/client/triangle-alert.cff4c57ccef57da3.svg");
+}
+
+:is(:is(.left-sidebar, .content-section) .icon.icon-baseline) ~ .icon {
+  display:none;
+}
+
+a:hover {
+  text-decoration: none;
+}
+
+li:not([data-selected]):hover {
+  background-color: var(--color-background-secondary);
+}
+
+:is(:is(.left-sidebar details) summary):hover {
+  background-color:var(--color-background-secondary);
+}
+
+:is(:is(.left-sidebar details) summary):hover:has(a:hover) {
+  background-color:unset;
+}

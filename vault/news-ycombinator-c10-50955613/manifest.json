@@ -1,0 +1,61 @@
+{
+  "id": "stratum-news-ycombinator-c10-50955613",
+  "slug": "news-ycombinator-c10-50955613",
+  "tagName": "stratum-news-ycombinator-c10-50955613",
+  "sourceUrl": "https://news.ycombinator.com/",
+  "clusterId": 10,
+  "extractorMode": "static",
+  "confidence": "static-visual-only",
+  "createdAt": "2026-12-20T14:55:40.807Z",
+  "nodeCount": 78,
+  "selectors": {
+    "roots": [
+      "#50955613",
+      "#50971112",
+      "#50974465",
+      "#50965083",
+      "#50965782",
+      "#50972864"
+    ],
+    "ids": [
+      "50955613",
+      "up_50955613",
+      "50971112",
+      "up_50971112",
+      "50974465",
+      "up_50974465",
+      "50965083",
+      "up_50965083",
+      "50965782",
+      "up_50965782",
+      "50972864",
+      "up_50972864"
+    ],
+    "classes": [
+      "athing",
+      "submission",
+      "title",
+      "rank",
+      "votelinks",
+      "votearrow",
+      "titleline",
+      "sitebit",
+      "comhead",
+      "sitestr"
+    ]
+  },
+  "stats": {
+    "cssRules": 8,
+    "customProperties": 0,
+    "resolvedCdpNodes": 78,
+    "dynamicClasses": 0,
+    "shimWrappers": 0,
+    "jsStatements": 0
+  },
+  "files": {
+    "markup": "source/markup.html",
+    "styles": "source/styles.css",
+    "behavior": "source/behavior.js",
+    "bundle": "dist/widget.bundle.js"
+  }
+}

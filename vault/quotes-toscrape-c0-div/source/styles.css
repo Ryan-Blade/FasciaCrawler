@@ -1,0 +1,14 @@
+/* Extracted by Stratum staticExtractor via CDP (0 rules, 0 custom properties) */
+
+:host {
+  display: block;
+  box-sizing: border-box;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+[data-stratum-shim="true"] {
+  display: contents;
+}

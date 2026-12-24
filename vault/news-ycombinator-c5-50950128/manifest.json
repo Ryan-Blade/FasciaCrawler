@@ -1,0 +1,38 @@
+{
+  "id": "stratum-news-ycombinator-c5-50950128",
+  "slug": "news-ycombinator-c5-50950128",
+  "tagName": "stratum-news-ycombinator-c5-50950128",
+  "sourceUrl": "https://news.ycombinator.com/",
+  "rootSelector": "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr[id=\"50950128\"]",
+  "extractorMode": "behavioral",
+  "confidence": "behaviorally-verified",
+  "createdAt": "2026-12-20T14:55:07.889Z",
+  "nodeCount": null,
+  "selectors": {
+    "roots": [
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr[id=\"50950128\"]"
+    ],
+    "controls": []
+  },
+  "synthesis": {
+    "toggles": 0,
+    "tabGroups": 0,
+    "counters": 0,
+    "hasDerivedTotal": false,
+    "hasDerivedSummary": false,
+    "fallbackActions": 0
+  },
+  "verification": {
+    "totalSteps": 0,
+    "passedSteps": 0,
+    "matchRate": 1,
+    "diffs": []
+  },
+  "files": {
+    "trace": "trace.json",
+    "markup": "source/markup.html",
+    "styles": "source/styles.css",
+    "behavior": "source/behavior.js",
+    "bundle": "dist/widget.bundle.js"
+  }
+}

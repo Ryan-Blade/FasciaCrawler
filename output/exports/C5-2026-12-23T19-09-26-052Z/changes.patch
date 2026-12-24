@@ -1,0 +1,14 @@
+===================================================================
+--- a/structure.html	original
++++ b/structure.html	edited
+@@ -5,9 +5,9 @@
+       <i class="flag-icon flag-icon-co"></i>
+     </h3>
+     <div class="country-info">
+       <strong>Capital:</strong>
+-      <span class="country-capital">Bogotá</span>
++      <span class="country-capital">India</span>
+       <br>
+       <strong>Population:</strong>
+       <span class="country-population">47790000</span>
+       <br>

@@ -1,0 +1,41 @@
+/* Extracted by Stratum staticExtractor via CDP (5 rules, 0 custom properties) */
+
+:host {
+  display: block;
+  box-sizing: border-box;
+  line-height: 1.4em;
+  color: #111111;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+[data-stratum-shim="true"] {
+  display: contents;
+}
+
+.learn ul {
+  padding:0;
+  margin:0 0 30px 25px;
+}
+
+.learn li {
+  line-height:20px;
+}
+
+.learn a {
+  font-weight:normal;
+  text-decoration:none;
+  color:#b83f45;
+}
+
+.learn a:hover {
+  text-decoration:underline;
+  color:#787e7e;
+}
+
+:focus, .toggle:focus + label, .toggle-all:focus + label {
+  box-shadow:0 0 2px 2px #CF7D7D;
+  outline:0;
+}

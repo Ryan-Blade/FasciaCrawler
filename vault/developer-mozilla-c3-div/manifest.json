@@ -1,0 +1,39 @@
+{
+  "id": "stratum-developer-mozilla-c3-div",
+  "slug": "developer-mozilla-c3-div",
+  "tagName": "stratum-developer-mozilla-c3-div",
+  "sourceUrl": "https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Grid_layout",
+  "clusterId": 3,
+  "extractorMode": "static",
+  "confidence": "static-visual-only",
+  "createdAt": "2026-12-20T15:02:00.243Z",
+  "nodeCount": 577,
+  "selectors": {
+    "roots": [
+      "body.page-layout > div.page-layout__main:nth-of-type(2) > div.layout__2-sidebars-inline > aside#main-sidebar > nav.left-sidebar > div.left-sidebar__content:nth-of-type(2)",
+      "body.page-layout > div.page-layout__main:nth-of-type(2) > div.layout__2-sidebars-inline > aside#main-sidebar > nav.left-sidebar > div.left-sidebar__content:nth-of-type(2) > ol > li:nth-of-type(53) > details > summary",
+      "body.page-layout > div.page-layout__main:nth-of-type(2) > div.layout__2-sidebars-inline > aside#main-sidebar > nav.left-sidebar > div.left-sidebar__content:nth-of-type(2) > ol > li:nth-of-type(53) > details > ol > li:nth-of-type(1) > details > summary"
+    ],
+    "ids": [],
+    "classes": [
+      "left-sidebar__content",
+      "section",
+      "icon",
+      "icon-experimental"
+    ]
+  },
+  "stats": {
+    "cssRules": 30,
+    "customProperties": 40,
+    "resolvedCdpNodes": 4389,
+    "dynamicClasses": 0,
+    "shimWrappers": 0,
+    "jsStatements": 0
+  },
+  "files": {
+    "markup": "source/markup.html",
+    "styles": "source/styles.css",
+    "behavior": "source/behavior.js",
+    "bundle": "dist/widget.bundle.js"
+  }
+}

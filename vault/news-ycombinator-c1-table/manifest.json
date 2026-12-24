@@ -1,0 +1,74 @@
+{
+  "id": "stratum-news-ycombinator-c1-table",
+  "slug": "news-ycombinator-c1-table",
+  "tagName": "stratum-news-ycombinator-c1-table",
+  "sourceUrl": "https://news.ycombinator.com/",
+  "clusterId": 1,
+  "extractorMode": "static",
+  "confidence": "static-visual-only",
+  "createdAt": "2026-12-20T14:46:46.510Z",
+  "nodeCount": 108,
+  "selectors": {
+    "roots": [
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table"
+    ],
+    "ids": [
+      "50976255",
+      "50975131",
+      "50974454",
+      "50945257",
+      "score_50945257",
+      "unv_50945257",
+      "50975293",
+      "50937697",
+      "50939404",
+      "50950128",
+      "50965179",
+      "50929628",
+      "50968353",
+      "50950997",
+      "50975635",
+      "50965336",
+      "50975457",
+      "50972208",
+      "50965110",
+      "50961166",
+      "50971112",
+      "50955613",
+      "50974465",
+      "50965083",
+      "50954783",
+      "50972864",
+      "50965782",
+      "50973175",
+      "50945868",
+      "50975289",
+      "50969462",
+      "50967977"
+    ],
+    "classes": [
+      "athing",
+      "submission",
+      "spacer",
+      "subtext",
+      "subline",
+      "score",
+      "age",
+      "morespace"
+    ]
+  },
+  "stats": {
+    "cssRules": 11,
+    "customProperties": 0,
+    "resolvedCdpNodes": 715,
+    "dynamicClasses": 0,
+    "shimWrappers": 0,
+    "jsStatements": 0
+  },
+  "files": {
+    "markup": "source/markup.html",
+    "styles": "source/styles.css",
+    "behavior": "source/behavior.js",
+    "bundle": "dist/widget.bundle.js"
+  }
+}

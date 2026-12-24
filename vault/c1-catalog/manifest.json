@@ -1,0 +1,57 @@
+{
+  "id": "stratum-c1-catalog",
+  "slug": "c1-catalog",
+  "tagName": "stratum-c1-catalog",
+  "sourceUrl": "fixtures/sample.html",
+  "clusterId": 1,
+  "extractorMode": "static",
+  "confidence": "static",
+  "createdAt": "2026-12-20T14:09:44.841Z",
+  "nodeCount": 33,
+  "selectors": {
+    "roots": [
+      "body > header#top-nav > div.nav-controls",
+      "#catalog"
+    ],
+    "ids": [
+      "search-form",
+      "search-input",
+      "search-submit",
+      "catalog",
+      "product-grid",
+      "search-status"
+    ],
+    "classes": [
+      "nav-controls",
+      "search-form",
+      "search-input",
+      "search-submit",
+      "catalog-section",
+      "catalog-heading",
+      "catalog-subheading",
+      "product-grid",
+      "product-card",
+      "product-media",
+      "product-body",
+      "product-title",
+      "product-desc",
+      "product-footer",
+      "product-price",
+      "search-status"
+    ]
+  },
+  "stats": {
+    "cssRules": 25,
+    "customProperties": 9,
+    "resolvedCdpNodes": 47,
+    "dynamicClasses": 1,
+    "shimWrappers": 0,
+    "jsStatements": 7
+  },
+  "files": {
+    "markup": "source/markup.html",
+    "styles": "source/styles.css",
+    "behavior": "source/behavior.js",
+    "bundle": "dist/widget.bundle.js"
+  }
+}

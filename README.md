@@ -140,7 +140,6 @@ stratum/
 
 * [ ] **Rust Core (`stratum-core`):** Port `src/graph/` clustering and layout math to Rust (`napi-rs` / WASM) using the existing v2.0 JSON contract.
 * [ ] **Behavioral Black-Box Probing:** Synthetic event firing and DOM/network mutation recording for heavily minified or obfuscated apps.
-* [ ] **REA Integration:** Connect Reverse Engineering Anything workflows for deeper binary and codebase decomposition.
 * [ ] **macOS & Linux Accessibility Adapters:** Extend desktop scanning beyond Windows UIA.
 
 ---

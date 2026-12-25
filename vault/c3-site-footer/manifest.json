@@ -1,0 +1,42 @@
+{
+  "id": "stratum-c3-site-footer",
+  "slug": "c3-site-footer",
+  "tagName": "stratum-c3-site-footer",
+  "sourceUrl": "fixtures/sample.html",
+  "clusterId": 3,
+  "extractorMode": "static",
+  "confidence": "static",
+  "createdAt": "2026-12-20T13:16:41.183Z",
+  "nodeCount": 25,
+  "selectors": {
+    "roots": [
+      "#site-footer"
+    ],
+    "ids": [
+      "site-footer"
+    ],
+    "classes": [
+      "site-footer",
+      "footer-inner",
+      "footer-heading",
+      "footer-copy",
+      "footer-list",
+      "footer-link",
+      "footer-bottom"
+    ]
+  },
+  "stats": {
+    "cssRules": 9,
+    "customProperties": 1,
+    "resolvedCdpNodes": 25,
+    "dynamicClasses": 0,
+    "shimWrappers": 0,
+    "jsStatements": 0
+  },
+  "files": {
+    "markup": "source/markup.html",
+    "styles": "source/styles.css",
+    "behavior": "source/behavior.js",
+    "bundle": "dist/widget.bundle.js"
+  }
+}

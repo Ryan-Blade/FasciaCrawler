@@ -1,0 +1,38 @@
+{
+  "id": "stratum-c0-header-header",
+  "slug": "c0-header-header",
+  "tagName": "stratum-c0-header-header",
+  "sourceUrl": "https://books.toscrape.com",
+  "rootSelector": "body#default > header.header",
+  "extractorMode": "behavioral",
+  "confidence": "behaviorally-verified",
+  "createdAt": "2026-12-20T14:00:04.955Z",
+  "nodeCount": null,
+  "selectors": {
+    "roots": [
+      "body#default > header.header"
+    ],
+    "controls": []
+  },
+  "synthesis": {
+    "toggles": 0,
+    "tabGroups": 0,
+    "counters": 0,
+    "hasDerivedTotal": false,
+    "hasDerivedSummary": false,
+    "fallbackActions": 0
+  },
+  "verification": {
+    "totalSteps": 0,
+    "passedSteps": 0,
+    "matchRate": 1,
+    "diffs": []
+  },
+  "files": {
+    "trace": "trace.json",
+    "markup": "source/markup.html",
+    "styles": "source/styles.css",
+    "behavior": "source/behavior.js",
+    "bundle": "dist/widget.bundle.js"
+  }
+}

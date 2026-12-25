@@ -1,0 +1,78 @@
+/* Extracted by Stratum staticExtractor via CDP (9 rules, 1 custom properties) */
+
+:host {
+  display: block;
+  box-sizing: border-box;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  color: var(--text);
+  line-height: 1.5;
+  --text: #1b2230;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+[data-stratum-shim="true"] {
+  display: contents;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+.site-footer {
+  background-color: #111827;
+  color: #d1d5db;
+  padding: 40px 32px;
+  margin-top: 64px;
+}
+
+.footer-inner {
+  max-width: 1120px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: 2fr 1fr 1fr;
+  gap: 32px;
+}
+
+.footer-heading {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: #ffffff;
+  margin-bottom: 10px;
+}
+
+.footer-copy {
+  font-size: 0.88rem;
+  color: #9ca3af;
+  max-width: 360px;
+}
+
+.footer-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.footer-link {
+  color: #9ca3af;
+  text-decoration: none;
+  font-size: 0.88rem;
+}
+
+.footer-link:hover {
+  color: #ffffff;
+}
+
+.footer-bottom {
+  max-width: 1120px;
+  margin: 28px auto 0;
+  padding-top: 20px;
+  border-top: 1px solid #374151;
+  font-size: 0.82rem;
+  color: #9ca3af;
+}

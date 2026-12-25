@@ -1,0 +1,45 @@
+{
+  "id": "stratum-pricing-widget",
+  "slug": "pricing-widget",
+  "tagName": "stratum-pricing-widget",
+  "sourceUrl": "fixtures/obfuscated.html",
+  "rootSelector": "#pricing-widget",
+  "extractorMode": "behavioral",
+  "confidence": "behaviorally-verified",
+  "createdAt": "2026-12-20T13:36:07.635Z",
+  "nodeCount": null,
+  "selectors": {
+    "roots": [
+      "#pricing-widget"
+    ],
+    "controls": [
+      "#billing-toggle",
+      "button[data-plan=\"starter\"]",
+      "button[data-plan=\"pro\"]",
+      "button[data-plan=\"team\"]",
+      "#seat-dec",
+      "#seat-inc"
+    ]
+  },
+  "synthesis": {
+    "toggles": 1,
+    "tabGroups": 1,
+    "counters": 1,
+    "hasDerivedTotal": true,
+    "hasDerivedSummary": true,
+    "fallbackActions": 0
+  },
+  "verification": {
+    "totalSteps": 9,
+    "passedSteps": 9,
+    "matchRate": 1,
+    "diffs": []
+  },
+  "files": {
+    "trace": "trace.json",
+    "markup": "source/markup.html",
+    "styles": "source/styles.css",
+    "behavior": "source/behavior.js",
+    "bundle": "dist/widget.bundle.js"
+  }
+}

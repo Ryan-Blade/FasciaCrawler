@@ -1,0 +1,32 @@
+{
+  "id": "stratum-todomvc-c2-ul",
+  "slug": "todomvc-c2-ul",
+  "tagName": "stratum-todomvc-c2-ul",
+  "sourceUrl": "https://todomvc.com/examples/preact/dist/",
+  "clusterId": 2,
+  "extractorMode": "static",
+  "confidence": "static-visual-only",
+  "createdAt": "2026-12-20T14:36:22.886Z",
+  "nodeCount": 5,
+  "selectors": {
+    "roots": [
+      "body.learn-bar > aside.learn > ul"
+    ],
+    "ids": [],
+    "classes": []
+  },
+  "stats": {
+    "cssRules": 5,
+    "customProperties": 0,
+    "resolvedCdpNodes": 5,
+    "dynamicClasses": 0,
+    "shimWrappers": 0,
+    "jsStatements": 0
+  },
+  "files": {
+    "markup": "source/markup.html",
+    "styles": "source/styles.css",
+    "behavior": "source/behavior.js",
+    "bundle": "dist/widget.bundle.js"
+  }
+}

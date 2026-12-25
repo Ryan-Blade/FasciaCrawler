@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Stratum — Topology &amp; Component Explorer</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <!-- Minimal Top Bar -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+            <circle cx="6" cy="12" r="3" fill="#38bdf8"/>
+            <circle cx="17" cy="6" r="2.6" fill="#a78bfa"/>
+            <circle cx="17" cy="18" r="2.6" fill="#34d399"/>
+            <path d="M8.7 10.6L14.5 7.4M8.7 13.4L14.5 16.6M17 8.6V15.4" stroke="rgba(226,232,240,0.6)" stroke-width="1.6"/>
+          </svg>
+        </span>
+        <h1>Stratum</h1>
+      </div>
+      <span class="source-pill" id="source-url-pill" title="Current scanned target">No target loaded</span>
+      <button class="btn btn-subtle" id="btn-new-website" type="button">New Target</button>
+    </div>
+
+    <div class="topbar-right">
+      <div class="kpi-strip" id="stat-pills" aria-label="Live graph metrics">
+        <span class="kpi">Nodes <strong id="kpi-nodes">—</strong></span>
+        <span class="kpi">Links <strong id="kpi-links">—</strong></span>
+        <span class="kpi">Modularity <strong id="kpi-modularity">—</strong></span>
+      </div>
+      <div class="topbar-divider" aria-hidden="true"></div>
+      <button class="btn btn-subtle btn-icon-label" id="btn-layout-play" type="button" title="Play or pause force layout">
+        <span class="play-icon" id="play-icon" aria-hidden="true">▶</span>
+        <span id="play-label">Play</span>
+      </button>
+      <div class="vault-menu-wrap">
+        <button class="btn btn-subtle" id="btn-vault" type="button">Vault (0)</button>
+        <div class="vault-dropdown" id="vault-dropdown"></div>
+      </div>
+      <button class="btn btn-subtle" id="btn-save-png" type="button">Export PNG</button>
+    </div>
+  </header>
+
+  <!-- Horizontal Scrollable Cluster Pill Tabs -->
+  <div class="subbar">
+    <nav class="tabbar" id="cluster-tabs" aria-label="Cluster views"></nav>
+    <div class="subbar-actions">
+      <button class="btn btn-primary" id="btn-subbar-dissect" type="button" hidden title="Open Phase 4 Component Workbench for focused cluster">Dissect Component</button>
+      <div class="segmented" role="group" aria-label="Layout mode">
+        <button id="btn-layout-force" type="button" class="active">Force</button>
+        <button id="btn-layout-tree" type="button">Tree</button>
+      </div>
+      <button class="btn btn-ghost" id="btn-fit" type="button" title="Fit visible nodes">Fit</button>
+    </div>
+  </div>
+
+  <!-- Main Workspace -->
+  <main class="workspace">
+    <!-- Collapsible Left Inspector Rail (280px) -->
+    <div class="left-rail-shell" id="left-rail-shell">
+      <aside class="left-rail" id="left-rail" aria-label="Inspector controls">
+        <div class="rail-tabs" role="tablist" aria-label="Inspector sections">
+          <button type="button" role="tab" class="rail-tab active" data-rail-tab="general">General</button>
+          <button type="button" role="tab" class="rail-tab" data-rail-tab="signals">Signals</button>
+          <button type="button" role="tab" class="rail-tab" data-rail-tab="extract">Extract</button>
+        </div>
+
+        <div class="rail-body">
+          <!-- General Sub-Tab -->
+          <section class="rail-panel active" data-rail-panel="general">
+            <div class="control-group">
+              <label class="control-label" for="select-node-size">Node Size Metric</label>
+              <select id="select-node-size" class="control-select">
+                <option value="degree" selected>Degree</option>
+                <option value="uniform">Uniform</option>
+              </select>
+            </div>
+
+            <div class="control-group">
+              <label class="control-label" for="select-node-color">Node Color</label>
+              <select id="select-node-color" class="control-select">
+                <option value="community" selected>Community</option>
+                <option value="role">Tag Type</option>
+              </select>
+              <div class="role-legend" id="role-legend" hidden></div>
+            </div>
+
+            <div class="control-group">
+              <div class="control-row-head">
+                <label class="control-label" for="slider-node-scale">Node Scale</label>
+                <span class="mono-val" id="val-node-scale">1.0×</span>
+              </div>
+              <input id="slider-node-scale" class="range-input" type="range" min="0.5" max="2.0" step="0.1" value="1.0">
+            </div>
+
+            <div class="control-group control-toggle-row">
+              <label class="control-label" for="toggle-all-labels">Show All Labels</label>
+              <label class="switch">
+                <input id="toggle-all-labels" type="checkbox">
+                <span class="switch-track"></span>
+              </label>
+            </div>
+
+            <div class="control-group control-toggle-row">
+              <label class="control-label" for="toggle-cluster-hulls">Show Cluster Hulls</label>
+              <label class="switch">
+                <input id="toggle-cluster-hulls" type="checkbox" checked>
+                <span class="switch-track"></span>
+              </label>
+            </div>
+
+            <div class="rail-sep"></div>
+
+            <div class="control-group">
+              <div class="control-row-head">
+                <label class="control-label" for="slider-min-weight">Min Edge Weight</label>
+                <span class="mono-val" id="val-min-weight">0.25</span>
+              </div>
+              <input id="slider-min-weight" class="range-input" type="range" min="0" max="0.8" step="0.05" value="0.25">
+              <div class="control-hint">
+                <span>Visible links</span>
+                <span class="mono-val" id="visible-edge-count">0 / 0</span>
+              </div>
+            </div>
+
+            <div class="control-actions-row">
+              <button class="btn btn-subtle" id="btn-relayout" type="button">Re-layout</button>
+              <button class="btn btn-subtle" id="btn-clear" type="button">Reset Filter</button>
+            </div>
+          </section>
+
+          <!-- Signals Sub-Tab -->
+          <section class="rail-panel" data-rail-panel="signals">
+            <div class="section-header">
+              <span class="section-title">5-Signal Weights</span>
+              <button class="btn btn-ghost" id="btn-reset-weights" type="button">Reset</button>
+            </div>
+            <div class="slider-grid" id="weight-sliders"></div>
+            <p class="rail-note">
+              Live preview adjusts edge weights from the stored effective coefficients. Re-run <code>src/graph/cluster.js</code> to recompute Louvain communities.
+            </p>
+            <div class="rail-sep"></div>
+            <div class="section-header">
+              <span class="section-title">Edge Counts</span>
+            </div>
+            <table class="signal-table" id="rail-edge-counts"></table>
+          </section>
+
+          <!-- Extract Sub-Tab -->
+          <section class="rail-panel" data-rail-panel="extract">
+            <div class="section-header">
+              <span class="section-title">Selected Cluster</span>
+            </div>
+            <div class="extract-summary" id="extract-summary">
+              <p class="empty-hint">Select a cluster pill tab (<code>C0</code>, <code>C1</code>, …) above to dissect or extract it as a reusable component.</p>
+            </div>
+
+            <div class="control-group">
+              <span class="control-label">Extraction Mode</span>
+              <div class="segmented segmented-full" role="group" aria-label="Extraction mode">
+                <button type="button" data-extract-tab-mode="auto" class="active">Auto</button>
+                <button type="button" data-extract-tab-mode="static">Static</button>
+                <button type="button" data-extract-tab-mode="behavioral">Behavioral</button>
+              </div>
+            </div>
+
+            <div class="extract-btn-stack">
+              <button class="btn btn-primary btn-full" id="btn-extract-cluster" type="button" disabled>
+                Extract &amp; Sandbox
+              </button>
+              <button class="btn btn-subtle btn-full" id="btn-dissect-component" type="button" disabled>
+                Open Workbench
+              </button>
+            </div>
+
+            <p class="rail-note">
+              <strong>Extract &amp; Sandbox</strong> bundles a portable Shadow DOM custom element into <code>vault/</code>. <strong>Open Workbench</strong> slices all 4 editable vertical layers and tracks shadow-link blast radius.
+            </p>
+          </section>
+        </div>
+      </aside>
+
+      <button
+        id="btn-rail-toggle"
+        class="rail-edge-toggle"
+        type="button"
+        aria-label="Collapse inspector rail"
+        aria-expanded="true"
+        title="Toggle inspector rail"
+      >‹</button>
+    </div>
+
+    <!-- Graph Canvas (Stratum Graph Lab 3-View Stage) -->
+    <section class="canvas-wrap" id="graph-stage">
+      <div class="canvas-toolbar" aria-label="Graph view controls">
+        <div class="view-switcher" role="tablist" aria-label="Graph view mode">
+          <button type="button" role="tab" class="view-tab" data-graph-view="zoom" aria-selected="true">Zoomable clusters</button>
+          <button type="button" role="tab" class="view-tab" data-graph-view="ring" aria-selected="false">Coupling ring</button>
+          <button type="button" role="tab" class="view-tab" data-graph-view="mat" aria-selected="false">Matrix</button>
+          <button type="button" role="tab" class="view-tab" data-graph-view="spatial" aria-selected="false">Spatial wireframe</button>
+        </div>
+        <span class="canvas-hint" id="canvas-hint">Scroll to zoom, drag to pan, click a cluster to fly in, double-click to dissect. Click a node to inspect.</span>
+      </div>
+
+      <canvas id="graph-canvas" role="img" aria-label="Graph visualization"></canvas>
+      <div class="canvas-tip" id="canvas-tip"></div>
+
+      <div class="legend-overlay" id="edge-legend" aria-label="Edge type filter"></div>
+
+      <div class="zoom-controls" id="zoom-controls" aria-label="Zoom controls">
+        <button type="button" class="zoom-btn" id="btn-zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
+        <button type="button" class="zoom-btn" id="btn-zoom-out" title="Zoom out" aria-label="Zoom out">&minus;</button>
+        <button type="button" class="zoom-btn zoom-btn-fit" id="btn-zoom-fit" title="Fit all clusters" aria-label="Fit all">Fit</button>
+      </div>
+
+      <div class="error-banner" id="error-banner"></div>
+    </section>
+
+    <!-- Contextual Right Selection Detail Drawer -->
+    <aside class="selection-drawer" id="selection-drawer" aria-label="Selected node or edge details">
+      <div class="selection-header">
+        <span class="section-title" id="selection-title">Details</span>
+        <button class="btn btn-ghost" id="btn-selection-close" type="button" aria-label="Close details">&times;</button>
+      </div>
+      <div class="selection-body" id="inspector"></div>
+    </aside>
+  </main>
+
+  <!-- Clean Universal Landing / Target Input Screen -->
+  <div class="target-overlay" id="target-overlay" role="dialog" aria-modal="true" aria-label="Choose target web page, Windows app, or local file to scan">
+    <div class="landing-stack">
+      <form class="target-card" id="target-form">
+        <div class="landing-brand">
+          <span class="brand-mark brand-mark-lg" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <circle cx="6" cy="12" r="3" fill="#38bdf8"/>
+              <circle cx="17" cy="6" r="2.6" fill="#a78bfa"/>
+              <circle cx="17" cy="18" r="2.6" fill="#34d399"/>
+              <path d="M8.7 10.6L14.5 7.4M8.7 13.4L14.5 16.6M17 8.6V15.4" stroke="rgba(226,232,240,0.75)" stroke-width="1.6"/>
+            </svg>
+          </span>
+          <div>
+            <h2>Stratum</h2>
+            <p class="target-subtitle">Map any webpage, Windows desktop application, or local HTML file into a clustered UI topology graph, inspect signals, dissect vertical layers, and trace cross-cluster coupling.</p>
+          </div>
+        </div>
+
+        <div class="segmented segmented-full target-mode-switcher" role="tablist" aria-label="Target source kind">
+          <button type="button" role="tab" data-target-mode="web" aria-selected="true" class="active">Web URL</button>
+          <button type="button" role="tab" data-target-mode="desktop" aria-selected="false">Windows App</button>
+          <button type="button" role="tab" data-target-mode="local" aria-selected="false">Local File</button>
+        </div>
+
+        <!-- Web URL Panel -->
+        <div class="target-mode-panel" id="target-panel-web">
+          <input
+            id="target-input"
+            class="target-input"
+            type="text"
+            placeholder="https://books.toscrape.com"
+            autocomplete="off"
+            spellcheck="false"
+          >
+          <div class="preset-row">
+            <span class="preset-label">Presets</span>
+            <button type="button" class="preset-btn" data-preset="https://books.toscrape.com">books.toscrape.com</button>
+            <button type="button" class="preset-btn" data-preset="https://quotes.toscrape.com">quotes.toscrape.com</button>
+            <button type="button" class="preset-btn" data-preset="https://en.wikipedia.org/wiki/United_States">wikipedia US</button>
+          </div>
+        </div>
+
+        <!-- Windows App Panel -->
+        <div class="target-mode-panel" id="target-panel-desktop" hidden>
+          <div class="desktop-picker-row">
+            <select id="app-select" class="target-input target-select" aria-label="Select running Windows application">
+              <option value="">Click "Refresh Open Apps" to enumerate windows…</option>
+            </select>
+            <button type="button" class="btn btn-subtle" id="btn-refresh-apps">Refresh Open Apps</button>
+          </div>
+          <div class="desktop-hint" id="desktop-apps-hint">Enumerates visible top-level windows using Windows UI Automation (Calculator, Notepad, Explorer, etc.).</div>
+        </div>
+
+        <!-- Local File Panel -->
+        <div class="target-mode-panel" id="target-panel-local" hidden>
+          <input
+            id="target-local-input"
+            class="target-input"
+            type="text"
+            placeholder="fixtures/sample.html"
+            autocomplete="off"
+            spellcheck="false"
+          >
+          <div class="preset-row">
+            <span class="preset-label">Presets</span>
+            <button type="button" class="preset-btn" data-local-preset="fixtures/sample.html">fixtures/sample.html</button>
+            <button type="button" class="preset-btn" data-local-preset="fixtures/obfuscated.html">fixtures/obfuscated.html</button>
+          </div>
+        </div>
+
+        <div class="target-actions">
+          <button type="submit" class="btn btn-primary" id="btn-generate-graph">Generate Topology Graph</button>
+          <button type="button" class="btn btn-subtle" id="btn-load-last-scan" style="display:none">Load Last Scan</button>
+        </div>
+
+        <div class="target-status" id="target-status">
+          <span class="spinner spinner-accent"></span>
+          <span id="target-status-text">Scanning target UI &amp; building graph...</span>
+        </div>
+
+        <div class="target-error" id="target-error"></div>
+      </form>
+
+      <!-- Compact Visual Legend Card -->
+      <div class="landing-legend" aria-label="Graph visual legend">
+        <div class="legend-block">
+          <span class="legend-heading">Node Color</span>
+          <div class="legend-sample">
+            <span class="dot-cluster">
+              <i style="background:#38bdf8"></i>
+              <i style="background:#a78bfa"></i>
+              <i style="background:#34d399"></i>
+              <i style="background:#fbbf24"></i>
+            </span>
+            <span>Louvain community</span>
+          </div>
+        </div>
+
+        <div class="legend-block">
+          <span class="legend-heading">Node Size</span>
+          <div class="legend-sample">
+            <span class="size-scale">
+              <i style="width:6px;height:6px"></i>
+              <i style="width:10px;height:10px"></i>
+              <i style="width:15px;height:15px"></i>
+            </span>
+            <span>Connectivity degree</span>
+          </div>
+        </div>
+
+        <div class="legend-block legend-block-edges">
+          <span class="legend-heading">Edge Styles</span>
+          <div class="edge-sample-grid">
+            <span class="edge-sample"><i class="edge-line solid" style="--ec:#64748b"></i>DOM</span>
+            <span class="edge-sample"><i class="edge-line solid" style="--ec:#a78bfa"></i>Class</span>
+            <span class="edge-sample"><i class="edge-line dashed" style="--ec:#f97316"></i>Event</span>
+            <span class="edge-sample"><i class="edge-line dashed" style="--ec:#22c55e"></i>Data</span>
+            <span class="edge-sample"><i class="edge-line solid" style="--ec:#38bdf8"></i>Visual</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Slide-Over Component Workbench Drawer -->
+  <aside class="workbench-drawer" id="workbench-drawer" aria-label="Component Workbench"></aside>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

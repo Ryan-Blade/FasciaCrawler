@@ -1,0 +1,36 @@
+<button id="checkout-btn" class="checkout-btn" type="button" aria-haspopup="dialog" aria-controls="cart-drawer">
+        <span>Checkout</span>
+        <span id="cart-badge" class="cart-badge">0</span>
+      </button>
+
+<div class="product-card" data-stratum-shim="true" data-product-id="prod-lamp" data-name="Lumen Desk Lamp" data-price="64"><button class="product-add-btn" type="button" data-product-id="prod-lamp">Add to Cart</button></div>
+
+<div class="product-card" data-stratum-shim="true" data-product-id="prod-stand" data-name="Arc Laptop Stand" data-price="49"><button class="product-add-btn" type="button" data-product-id="prod-stand">Add to Cart</button></div>
+
+<div class="product-card" data-stratum-shim="true" data-product-id="prod-mat" data-name="Slate Wool Desk Mat" data-price="38"><button class="product-add-btn" type="button" data-product-id="prod-mat">Add to Cart</button></div>
+
+<div id="cart-backdrop" class="cart-backdrop" aria-hidden="true"></div>
+
+<aside id="cart-drawer" class="cart-drawer" role="dialog" aria-modal="true" aria-labelledby="cart-title">
+    <div class="cart-header">
+      <h2 id="cart-title" class="cart-title">Shopping Cart</h2>
+      <button id="cart-close-btn" class="cart-close-btn" type="button" aria-label="Close cart">×</button>
+    </div>
+
+    <div class="cart-body">
+      <p id="cart-empty-msg" class="cart-empty">Your cart is currently empty. Add a product to begin checkout.</p>
+      <ul id="cart-items" class="cart-items"></ul>
+    </div>
+
+    <div class="cart-summary">
+      <div class="cart-total-row">
+        <span>Total</span>
+        <span id="cart-total">$0.00</span>
+      </div>
+      <div class="cart-actions">
+        <button id="cart-clear-btn" class="cart-clear-btn" type="button">Clear</button>
+        <button id="cart-confirm-btn" class="cart-confirm-btn" type="button">Place Order</button>
+      </div>
+      <p id="cart-status" class="cart-status" aria-live="polite"></p>
+    </div>
+  </aside>

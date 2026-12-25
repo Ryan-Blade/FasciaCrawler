@@ -1,0 +1,22 @@
+/* Extracted by Stratum staticExtractor via CDP (1 rules, 0 custom properties) */
+
+:host {
+  display: block;
+  box-sizing: border-box;
+  font-family: Verdana, Geneva, sans-serif;
+  font-size: 10pt;
+  color: #828282;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+[data-stratum-shim="true"] {
+  display: contents;
+}
+
+a:link {
+  color:#000000;
+  text-decoration:none;
+}

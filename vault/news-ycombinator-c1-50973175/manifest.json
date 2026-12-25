@@ -1,0 +1,80 @@
+{
+  "id": "stratum-news-ycombinator-c1-50973175",
+  "slug": "news-ycombinator-c1-50973175",
+  "tagName": "stratum-news-ycombinator-c1-50973175",
+  "sourceUrl": "https://news.ycombinator.com/",
+  "clusterId": 1,
+  "extractorMode": "static",
+  "confidence": "static-visual-only",
+  "createdAt": "2026-12-20T14:54:23.976Z",
+  "nodeCount": 96,
+  "selectors": {
+    "roots": [
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr:nth-of-type(77)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr.spacer:nth-of-type(78)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr:nth-of-type(80)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr.spacer:nth-of-type(81)",
+      "#50973175",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr:nth-of-type(83)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr.spacer:nth-of-type(84)",
+      "#50975289",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr:nth-of-type(86)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr.spacer:nth-of-type(87)",
+      "#50945868",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr:nth-of-type(89)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr.spacer:nth-of-type(90)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr.morespace:nth-of-type(91)"
+    ],
+    "ids": [
+      "score_50965782",
+      "unv_50965782",
+      "score_50972864",
+      "unv_50972864",
+      "50973175",
+      "up_50973175",
+      "score_50973175",
+      "unv_50973175",
+      "50975289",
+      "up_50975289",
+      "score_50975289",
+      "unv_50975289",
+      "50945868",
+      "up_50945868",
+      "score_50945868",
+      "unv_50945868"
+    ],
+    "classes": [
+      "subtext",
+      "subline",
+      "score",
+      "age",
+      "spacer",
+      "athing",
+      "submission",
+      "title",
+      "rank",
+      "votelinks",
+      "votearrow",
+      "titleline",
+      "sitebit",
+      "comhead",
+      "sitestr",
+      "morespace"
+    ]
+  },
+  "stats": {
+    "cssRules": 11,
+    "customProperties": 0,
+    "resolvedCdpNodes": 715,
+    "dynamicClasses": 0,
+    "shimWrappers": 0,
+    "jsStatements": 0
+  },
+  "files": {
+    "markup": "source/markup.html",
+    "styles": "source/styles.css",
+    "behavior": "source/behavior.js",
+    "bundle": "dist/widget.bundle.js"
+  }
+}

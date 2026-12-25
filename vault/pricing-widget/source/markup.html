@@ -1,0 +1,84 @@
+<section id="pricing-widget" class="pricing-widget" aria-label="Pricing and plan switcher">
+    <header class="pricing-header">
+      <div>
+        <h1 class="pricing-title">Simple, transparent pricing</h1>
+        <p class="pricing-subtitle">Choose a plan and scale seats as your team grows.</p>
+      </div>
+
+      <div class="billing-bar">
+        <span class="billing-label">Monthly</span>
+        <button id="billing-toggle" class="billing-toggle" type="button" role="switch" aria-checked="false" aria-label="Toggle annual billing"></button>
+        <span id="billing-period-label" class="billing-label">Annual</span>
+        <span id="save-badge" class="save-badge" aria-live="polite">Save 20%</span>
+      </div>
+    </header>
+
+    <div class="plans-grid" role="group" aria-label="Select a plan">
+      <button type="button" class="plan-card" data-plan="starter" aria-pressed="false">
+        <div class="plan-head">
+          <span class="plan-name">Starter</span>
+        </div>
+        <div class="plan-price-row">
+          <span class="plan-amount">$15</span>
+          <span class="plan-unit">/ seat / mo</span>
+        </div>
+        <ul class="plan-features">
+          <li>Up to 5 projects</li>
+          <li>Basic analytics &amp; exports</li>
+          <li>Email support</li>
+        </ul>
+      </button>
+
+      <button type="button" class="plan-card is-selected" data-plan="pro" aria-pressed="true">
+        <div class="plan-head">
+          <span class="plan-name">Pro</span>
+          <span class="plan-pill">Popular</span>
+        </div>
+        <div class="plan-price-row">
+          <span class="plan-amount">$30</span>
+          <span class="plan-unit">/ seat / mo</span>
+        </div>
+        <ul class="plan-features">
+          <li>Unlimited projects</li>
+          <li>Automated workflows &amp; API</li>
+          <li>Priority chat support</li>
+        </ul>
+      </button>
+
+      <button type="button" class="plan-card" data-plan="team" aria-pressed="false">
+        <div class="plan-head">
+          <span class="plan-name">Team</span>
+        </div>
+        <div class="plan-price-row">
+          <span class="plan-amount">$50</span>
+          <span class="plan-unit">/ seat / mo</span>
+        </div>
+        <ul class="plan-features">
+          <li>SSO &amp; audit logs</li>
+          <li>Shared component vaults</li>
+          <li>Dedicated account lead</li>
+        </ul>
+      </button>
+    </div>
+
+    <footer id="selected-plan-summary" class="summary-footer">
+      <div class="summary-meta">
+        <span class="summary-eyebrow">Selected Plan</span>
+        <span id="billing-status" class="summary-text">Pro · 3 seats · Monthly</span>
+      </div>
+
+      <div class="stepper-group">
+        <span class="stepper-label">Seats</span>
+        <div class="seat-stepper">
+          <button id="seat-dec" class="stepper-btn" type="button" aria-label="Decrease seats">−</button>
+          <span id="seat-count" class="seat-count" aria-live="polite">3</span>
+          <button id="seat-inc" class="stepper-btn" type="button" aria-label="Increase seats">+</button>
+        </div>
+      </div>
+
+      <div class="total-box">
+        <span class="summary-eyebrow">Estimated Total</span>
+        <span id="total-price" class="total-price">$90/mo</span>
+      </div>
+    </footer>
+  </section>

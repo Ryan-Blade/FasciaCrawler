@@ -1,0 +1,77 @@
+{
+  "id": "stratum-news-ycombinator-c2-td",
+  "slug": "news-ycombinator-c2-td",
+  "tagName": "stratum-news-ycombinator-c2-td",
+  "sourceUrl": "https://news.ycombinator.com/",
+  "clusterId": 2,
+  "extractorMode": "static",
+  "confidence": "static-visual-only",
+  "createdAt": "2026-12-20T14:37:23.349Z",
+  "nodeCount": 105,
+  "selectors": {
+    "roots": [
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50976255 > td.title:nth-of-type(1)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50976255 > td.votelinks:nth-of-type(2)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50976255 > td.title:nth-of-type(3)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50975131 > td.title:nth-of-type(1)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50975131 > td.votelinks:nth-of-type(2)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50975131 > td.title:nth-of-type(3)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50974454 > td.title:nth-of-type(1)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50974454 > td.votelinks:nth-of-type(2)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50974454 > td.title:nth-of-type(3)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50945257 > td.title:nth-of-type(1)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50945257 > td.votelinks:nth-of-type(2)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50945257 > td.title:nth-of-type(3)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50975293 > td.title:nth-of-type(1)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50975293 > td.votelinks:nth-of-type(2)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50975293 > td.title:nth-of-type(3)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50937697 > td.title:nth-of-type(1)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50937697 > td.votelinks:nth-of-type(2)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50937697 > td.title:nth-of-type(3)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50939404 > td.title:nth-of-type(1)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50939404 > td.votelinks:nth-of-type(2)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50939404 > td.title:nth-of-type(3)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50950128 > td.title:nth-of-type(1)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50950128 > td.votelinks:nth-of-type(2)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50950128 > td.title:nth-of-type(3)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50965179 > td.title:nth-of-type(1)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50965179 > td.votelinks:nth-of-type(2)",
+      "body > center > table#hnmain > tbody > tr#bigbox > td > table > tbody > tr#50965179 > td.title:nth-of-type(3)"
+    ],
+    "ids": [
+      "up_50976255",
+      "up_50975131",
+      "up_50974454",
+      "up_50945257",
+      "up_50975293",
+      "up_50937697",
+      "up_50939404",
+      "up_50950128",
+      "up_50965179"
+    ],
+    "classes": [
+      "title",
+      "rank",
+      "votelinks",
+      "votearrow",
+      "titleline",
+      "sitebit",
+      "comhead",
+      "sitestr"
+    ]
+  },
+  "stats": {
+    "cssRules": 1,
+    "customProperties": 0,
+    "resolvedCdpNodes": 9,
+    "dynamicClasses": 0,
+    "shimWrappers": 0,
+    "jsStatements": 0
+  },
+  "files": {
+    "markup": "source/markup.html",
+    "styles": "source/styles.css",
+    "behavior": "source/behavior.js",
+    "bundle": "dist/widget.bundle.js"
+  }
+}

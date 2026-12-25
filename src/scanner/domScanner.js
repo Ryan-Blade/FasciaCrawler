@@ -3,7 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as acorn from 'acorn';
 import * as walk from 'acorn-walk';
-import { withPage, closeBrowser } from '../browser/pool.js';
+import { getOrOpenActivePage, closeBrowser } from '../browser/pool.js';
 
 const VIEWPORT = { width: 1280, height: 900 };
 const DEFAULT_INPUT = 'fixtures/sample.html';
@@ -925,76 +925,81 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null, options = {
   const pendingExternalReads = [];
   let skippedExternalScriptCount = 0;
 
-  return withPage(
-    async (page) => {
+  const onResponse =
+    isRemoteUrl && targetOrigin
+      ? (response) => {
+          const resUrl = response.url();
+          if (seenExternalUrls.has(resUrl)) return;
 
-    if (isRemoteUrl && targetOrigin) {
-      page.on('response', (response) => {
-        const resUrl = response.url();
-        if (seenExternalUrls.has(resUrl)) return;
-
-        let resOrigin;
-        try {
-          resOrigin = new URL(resUrl).origin;
-        } catch {
-          return;
-        }
-        if (resOrigin !== targetOrigin) return;
-
-        const status = response.status();
-        if (status < 200 || status >= 300) return;
-        if (!isJavaScriptResponse(response)) {
-          const contentType = (response.headers()['content-type'] || '').toLowerCase();
-          if (
-            SKIP_SCRIPT_URL_RE.test(resUrl) &&
-            (contentType.includes('javascript') || response.request()?.resourceType?.() === 'script')
-          ) {
-            skippedExternalScriptCount += 1;
-          }
-          return;
-        }
-
-        const contentLength = Number(response.headers()['content-length'] || 0);
-        if (contentLength > MAX_EXTERNAL_SCRIPT_BYTES) {
-          skippedExternalScriptCount += 1;
-          return;
-        }
-
-        seenExternalUrls.add(resUrl);
-        const task = (async () => {
+          let resOrigin;
           try {
-            const text = await response.text();
-            if (Buffer.byteLength(text, 'utf8') > MAX_EXTERNAL_SCRIPT_BYTES) {
-              skippedExternalScriptCount += 1;
-              return;
-            }
-            externalScripts.push({
-              code: text,
-              origin: 'external',
-              label: resUrl
-            });
+            resOrigin = new URL(resUrl).origin;
           } catch {
-            skippedExternalScriptCount += 1;
+            return;
           }
-        })();
-        pendingExternalReads.push(task);
-      });
-    }
+          if (resOrigin !== targetOrigin) return;
 
-    await page.goto(targetUrl, {
-      waitUntil: 'domcontentloaded',
-      timeout: REMOTE_GOTO_TIMEOUT_MS
-    });
-    await page.waitForTimeout(REMOTE_SETTLE_WAIT_MS);
+          const status = response.status();
+          if (status < 200 || status >= 300) return;
+          if (!isJavaScriptResponse(response)) {
+            const contentType = (response.headers()['content-type'] || '').toLowerCase();
+            if (
+              SKIP_SCRIPT_URL_RE.test(resUrl) &&
+              (contentType.includes('javascript') || response.request()?.resourceType?.() === 'script')
+            ) {
+              skippedExternalScriptCount += 1;
+            }
+            return;
+          }
 
-    if (pendingExternalReads.length > 0) {
-      await Promise.race([
-        Promise.allSettled(pendingExternalReads),
-        new Promise((resolve) => setTimeout(resolve, 3000))
-      ]);
-    }
+          const contentLength = Number(response.headers()['content-length'] || 0);
+          if (contentLength > MAX_EXTERNAL_SCRIPT_BYTES) {
+            skippedExternalScriptCount += 1;
+            return;
+          }
 
-    const {
+          seenExternalUrls.add(resUrl);
+          const task = (async () => {
+            try {
+              const text = await response.text();
+              if (Buffer.byteLength(text, 'utf8') > MAX_EXTERNAL_SCRIPT_BYTES) {
+                skippedExternalScriptCount += 1;
+                return;
+              }
+              externalScripts.push({
+                code: text,
+                origin: 'external',
+                label: resUrl
+              });
+            } catch {
+              skippedExternalScriptCount += 1;
+            }
+          })();
+          pendingExternalReads.push(task);
+        }
+      : null;
+
+  const { page, navMs } = await getOrOpenActivePage(targetUrl, {
+    viewport: VIEWPORT,
+    ignoreHTTPSErrors: true,
+    blockHeavyResources,
+    extraBlockedTypes: isRemoteUrl ? ['websocket'] : [],
+    blockUrlRe: COMBINED_BLOCK_URL_RE,
+    timeout: REMOTE_GOTO_TIMEOUT_MS,
+    settleWaitMs: isRemoteUrl ? REMOTE_SETTLE_WAIT_MS : 100,
+    onResponse,
+    forceReload: options.forceReload === true
+  });
+
+  if (pendingExternalReads.length > 0) {
+    await Promise.race([
+      Promise.allSettled(pendingExternalReads),
+      new Promise((resolve) => setTimeout(resolve, 3000))
+    ]);
+  }
+
+  const walkStart = performance.now();
+  const {
       nodes,
       scripts,
       styles,
@@ -1014,7 +1019,7 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null, options = {
       const STRUCTURAL_TAGS = new Set(['nav', 'footer', 'header', 'main', 'aside', 'section', 'article', 'form', 'table', 'ul', 'ol']);
       const HEADING_TAGS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
       const MODAL_DRAWER_RE = /modal|drawer/i;
-      const FOLD_THRESHOLD = 5;
+      const FOLD_THRESHOLD = 4;
       const FOLD_KEEP_COUNT = 3;
 
       const scanRoot = rootSel ? document.querySelector(rootSel) : document.body;
@@ -1222,10 +1227,11 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null, options = {
       }
 
       function escapeIdSelector(id) {
-        if (/^\d/.test(id) || /[^A-Za-z0-9_-]/.test(id)) {
-          return `[id="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`;
+        const raw = String(id || '').trim();
+        if (/^[A-Za-z_][A-Za-z0-9_-]*$/.test(raw)) {
+          return `#${raw}`;
         }
-        return `#${CSS.escape(id)}`;
+        return `[id="${raw.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`;
       }
 
       function escapeClassSelector(cls) {
@@ -1656,11 +1662,14 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null, options = {
       dataBinding: dataBindingEdges.length
     };
 
+    const walkMs = Math.round(performance.now() - walkStart);
     const hiddenCount = nodes.filter((n) => !n.isVisible).length;
+    const rawTotalCount = totalRawNodes + skippedFoldedSiblings;
     const output = {
       meta: {
         schemaVersion: '2.0',
         targetKind: 'web',
+        scanMode: 'playwright',
         source: sourceLabel,
         viewport,
         extractedAt: new Date().toISOString(),
@@ -1673,7 +1682,9 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null, options = {
         failedScriptCount,
         stateObjects,
         totalElementsSeen,
-        totalRawNodes,
+        rawNodeCount: rawTotalCount,
+        keptNodeCount: nodes.length,
+        totalRawNodes: rawTotalCount,
         sampledNodes: nodes.length,
         maxNodes,
         rootSelector: rootSelector || 'body',
@@ -1686,7 +1697,8 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null, options = {
         visibleNodeCount: nodes.length - hiddenCount,
         hiddenNodeCount: hiddenCount,
         edgeCount: edges.length,
-        edgeCountsByType
+        edgeCountsByType,
+        timings: { fetchMs: navMs, walkMs }
       },
       nodes,
       edges
@@ -1724,10 +1736,11 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null, options = {
     );
 
     const scanMs = Math.round(performance.now() - t0);
+    console.error(`[perf] mode=playwright fetch/nav=${navMs}ms walk=${walkMs}ms cluster=0ms extract=0ms`);
     console.error(`Scanned ${sourceLabel} -> ${path.relative(process.cwd(), outputPath)} (${scanMs}ms)`);
     console.error(`Saved source bundle -> ${path.relative(process.cwd(), bundlePath)} (${styles.length} stylesheets, ${sourceBundle.scripts.length} scripts)`);
     console.error(
-      `Elements: ${totalElementsSeen} seen -> ${totalRawNodes} raw -> ${nodes.length} sampled (cap ${maxNodes}, root ${rootSelector || 'body'}, ${output.meta.visibleNodeCount} visible, ${hiddenCount} hidden, ${skippedFoldedSiblings} siblings folded in ${foldedGroups} group(s), ${skippedLeafNoise} leaf noise skipped, ${skippedWrappers} empty wrappers skipped, ${skippedHidden} hidden skipped)`
+      `Elements: ${totalElementsSeen} seen -> ${rawTotalCount} raw -> ${nodes.length} kept (cap ${maxNodes}, root ${rootSelector || 'body'}, ${output.meta.visibleNodeCount} visible, ${hiddenCount} hidden, ${skippedFoldedSiblings} siblings folded in ${foldedGroups} group(s), ${skippedLeafNoise} leaf noise skipped, ${skippedWrappers} empty wrappers skipped, ${skippedHidden} hidden skipped)`
     );
     console.error(
       `Scripts: ${parsedScriptCount} parsed, ${failedScriptCount} failed (${scripts.length} inline, ${externalScripts.length} same-origin external, ${skippedExternalScriptCount} external skipped)`
@@ -1739,16 +1752,7 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null, options = {
       console.error(`Shared state objects: ${stateObjects.join(', ')}`);
     }
 
-    return { topology: output, outputPath, bundlePath, scanMs };
-    },
-    {
-      viewport: VIEWPORT,
-      ignoreHTTPSErrors: true,
-      blockHeavyResources,
-      extraBlockedTypes: isRemoteUrl ? ['websocket'] : [],
-      blockUrlRe: COMBINED_BLOCK_URL_RE
-    }
-  );
+    return { topology: output, outputPath, bundlePath, scanMode: 'playwright', fetchMs: navMs, walkMs, scanMs };
 }
 
 /**

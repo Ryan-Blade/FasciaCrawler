@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { parseClusterId, verticalSplit } from '../extractor/verticalSplit.js';
 import { runCluster } from '../graph/cluster.js';
 import { runScan } from '../scanner/domScanner.js';
+import { assessStaticSsrHtml, fetchRawHtml, scanStaticHtml } from '../scanner/staticHtmlScanner.js';
 import { listWindows, scanWindowsApp } from '../scanner/winAppScanner.js';
 import { validateTopology } from '../utils/validateSchema.js';
 
@@ -54,7 +55,8 @@ export async function scanAndCluster({
   pid,
   title,
   maxNodes,
-  rootSelector
+  rootSelector,
+  mode = 'auto'
 } = {}) {
   const inferredKind =
     kind ||
@@ -66,6 +68,10 @@ export async function scanAndCluster({
 
   let resolvedTarget = '';
   let scanLog = '';
+
+  let scanModeUsed = inferredKind === 'desktop' ? 'desktop' : 'playwright';
+  let fetchMs = 0;
+  let walkMs = 0;
 
   const scanStart = performance.now();
   if (inferredKind === 'desktop') {
@@ -93,12 +99,47 @@ export async function scanAndCluster({
       );
     }
     resolvedTarget = validated;
-    const scanOut = await runScan(validated, {
-      outputPath: TOPOLOGY_PATH,
-      maxNodes: Number.isInteger(Number(maxNodes)) && Number(maxNodes) > 0 ? Number(maxNodes) : null,
-      rootSelector: typeof rootSelector === 'string' && rootSelector.trim() ? rootSelector.trim() : null
-    });
-    scanLog = `Scanned ${resolvedTarget} (${scanOut.topology.nodes.length} nodes, ${scanOut.topology.edges.length} edges) in ${scanOut.scanMs}ms`;
+    const cleanMaxNodes = Number.isInteger(Number(maxNodes)) && Number(maxNodes) > 0 ? Number(maxNodes) : null;
+    const cleanRootSel = typeof rootSelector === 'string' && rootSelector.trim() ? rootSelector.trim() : null;
+    let scanOut = null;
+
+    // Zero-Browser Static Fast Path in Auto mode: fetch raw HTML directly in Node first
+    if (String(mode || 'auto').toLowerCase() !== 'behavioral') {
+      try {
+        const fetched = await fetchRawHtml(validated);
+        if (fetched.ok) {
+          const check = assessStaticSsrHtml(fetched.html);
+          if (check.isStatic) {
+            scanOut = await scanStaticHtml(validated, {
+              prefetchedHtml: fetched,
+              outputPath: TOPOLOGY_PATH,
+              maxNodes: cleanMaxNodes,
+              rootSelector: cleanRootSel
+            });
+            scanModeUsed = 'static-fast';
+          } else {
+            console.error(`[scan] Static fast path skipped (${check.reason}); falling back to Playwright pool`);
+          }
+        } else {
+          console.error(`[scan] Raw HTML fetch failed (${fetched.reason}); falling back to Playwright pool`);
+        }
+      } catch (err) {
+        console.error(`[scan] Static fast path error (${err.message}); falling back to Playwright pool`);
+      }
+    }
+
+    if (!scanOut) {
+      scanOut = await runScan(validated, {
+        outputPath: TOPOLOGY_PATH,
+        maxNodes: cleanMaxNodes,
+        rootSelector: cleanRootSel
+      });
+      scanModeUsed = 'playwright';
+    }
+
+    fetchMs = scanOut.fetchMs ?? 0;
+    walkMs = scanOut.walkMs ?? 0;
+    scanLog = `Scanned ${resolvedTarget} [${scanModeUsed}] (${scanOut.topology.nodes.length}/${scanOut.topology.meta?.rawNodeCount ?? scanOut.topology.nodes.length} kept/raw, ${scanOut.topology.edges.length} edges) in ${scanOut.scanMs}ms`;
   }
   const scanMs = Math.round(performance.now() - scanStart);
 
@@ -131,7 +172,7 @@ export async function scanAndCluster({
   );
 
   console.error(
-    `[perf] scanAndCluster(${inferredKind}) scanMs=${scanMs} clusterMs=${clusterMs} validateMs=${validateMs}`
+    `[perf] mode=${scanModeUsed} fetch/nav=${fetchMs}ms walk=${walkMs}ms cluster=${clusterMs}ms extract=0ms`
   );
 
   const logs = {
@@ -143,15 +184,18 @@ export async function scanAndCluster({
   return {
     ok: true,
     kind: inferredKind,
+    scanMode: scanModeUsed,
     target: resolvedTarget,
     meta: clusters.meta,
     clustersSummary: clusters.clusters || [],
     graphPath: path.relative(ROOT, CLUSTERS_PATH).replace(/\\/g, '/'),
     clusters,
     scanMs,
+    fetchMs,
+    walkMs,
     clusterMs,
     validateMs,
-    timings: { scanMs, clusterMs, validateMs },
+    timings: { scanMode: scanModeUsed, fetchMs, walkMs, scanMs, clusterMs, validateMs },
     logs
   };
 }

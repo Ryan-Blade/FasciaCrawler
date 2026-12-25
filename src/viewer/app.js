@@ -193,14 +193,23 @@ function updateSourcePill() {
 function renderKpis(loadInfo = null) {
   const m = graphData?.meta || {};
   const state = graphEngine.getState();
-  const nodeCount = m.clusteredNodeCount ?? loadInfo?.displayNodeCount ?? state.displayNodeCount ?? '—';
+  const keptCount = m.keptNodeCount ?? m.clusteredNodeCount ?? loadInfo?.displayNodeCount ?? state.displayNodeCount ?? '—';
+  const rawCount = m.rawNodeCount ?? m.totalRawNodes ?? null;
   const linkCount = m.edgeCount ?? '—';
   const modularity = m.modularity !== undefined ? Number(m.modularity).toFixed(3) : '—';
 
   const kpiNodes = document.getElementById('kpi-nodes');
   const kpiLinks = document.getElementById('kpi-links');
   const kpiMod = document.getElementById('kpi-modularity');
-  if (kpiNodes) kpiNodes.textContent = String(nodeCount);
+  if (kpiNodes) {
+    if (Number.isFinite(rawCount) && Number.isFinite(keptCount) && rawCount > keptCount) {
+      kpiNodes.textContent = `${keptCount} (${rawCount} raw)`;
+      kpiNodes.title = `${keptCount} kept nodes after folding/pruning (${rawCount} raw DOM nodes)`;
+    } else {
+      kpiNodes.textContent = String(keptCount);
+      kpiNodes.title = '';
+    }
+  }
   if (kpiLinks) kpiLinks.textContent = String(linkCount);
   if (kpiMod) kpiMod.textContent = String(modularity);
 }

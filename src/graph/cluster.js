@@ -207,6 +207,91 @@ export async function runCluster(opts = {}) {
   });
 
   const clusteredNodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const perClusterModularity = computeCommunityModularity(
+    edges,
+    details.communities,
+    details.resolution
+  );
+
+  // Post-Louvain cleanup: merge singleton/tiny clusters (size <= 2 && modularity === 0)
+  // into their nearest DOM parent cluster or nearest connected neighbor cluster.
+  let mergedTinyClusters = 0;
+  const countByComm = new Map();
+  for (const node of nodes) {
+    const cid = details.communities[node.id] ?? 0;
+    countByComm.set(cid, (countByComm.get(cid) || 0) + 1);
+  }
+  const adjByNode = new Map();
+  for (const e of edges) {
+    if (!adjByNode.has(e.source)) adjByNode.set(e.source, []);
+    if (!adjByNode.has(e.target)) adjByNode.set(e.target, []);
+    adjByNode.get(e.source).push({ id: e.target, w: e.weight || 0 });
+    adjByNode.get(e.target).push({ id: e.source, w: e.weight || 0 });
+  }
+  const isTinyZero = (cid) => (countByComm.get(cid) || 0) <= 2 && (perClusterModularity.get(cid) ?? 0) === 0;
+  const tinyCids = [...countByComm.keys()].filter(isTinyZero);
+  if (tinyCids.length > 0 && countByComm.size > 1) {
+    const largestNonTiny = [...countByComm.entries()]
+      .filter(([cid]) => !isTinyZero(cid))
+      .sort((a, b) => b[1] - a[1])[0]?.[0];
+
+    for (const tinyCid of tinyCids) {
+      const members = nodes.filter((n) => (details.communities[n.id] ?? 0) === tinyCid);
+      if (members.length === 0) continue;
+
+      let targetCid = null;
+      // 1. Walk up DOM parentId to find nearest parent in a different (ideally non-tiny) cluster
+      for (const m of members) {
+        let cursor = m.parentId ? clusteredNodeMap.get(m.parentId) : null;
+        const visited = new Set([m.id]);
+        while (cursor && !visited.has(cursor.id)) {
+          visited.add(cursor.id);
+          const pCid = details.communities[cursor.id];
+          if (pCid !== undefined && pCid !== tinyCid) {
+            targetCid = pCid;
+            if (!isTinyZero(pCid)) break;
+          }
+          cursor = cursor.parentId ? clusteredNodeMap.get(cursor.parentId) : null;
+        }
+        if (targetCid !== null && !isTinyZero(targetCid)) break;
+      }
+
+      // 2. Fallback: nearest connected neighbor cluster across edges (highest total weight)
+      if (targetCid === null) {
+        const weightByCid = new Map();
+        for (const m of members) {
+          for (const nb of adjByNode.get(m.id) || []) {
+            const nCid = details.communities[nb.id];
+            if (nCid !== undefined && nCid !== tinyCid) {
+              weightByCid.set(nCid, (weightByCid.get(nCid) || 0) + nb.w);
+            }
+          }
+        }
+        const ranked = [...weightByCid.entries()].sort((a, b) => b[1] - a[1]);
+        if (ranked.length > 0) targetCid = ranked[0][0];
+      }
+
+      // 3. Fallback: largest surviving cluster (avoids orphaned 1-node confetti)
+      if (targetCid === null && largestNonTiny !== undefined && largestNonTiny !== tinyCid) {
+        targetCid = largestNonTiny;
+      }
+
+      if (targetCid !== null && targetCid !== tinyCid) {
+        for (const m of members) {
+          details.communities[m.id] = targetCid;
+        }
+        countByComm.set(targetCid, (countByComm.get(targetCid) || 0) + members.length);
+        countByComm.delete(tinyCid);
+        mergedTinyClusters += 1;
+      }
+    }
+  }
+
+  const finalPerClusterModularity =
+    mergedTinyClusters > 0
+      ? computeCommunityModularity(edges, details.communities, details.resolution)
+      : perClusterModularity;
+
   const communityBuckets = new Map();
   const clusterIdByNodeId = new Map();
 
@@ -222,12 +307,6 @@ export async function runCluster(opts = {}) {
   for (const rootNode of excludedRootNodes) {
     clusterIdByNodeId.set(rootNode.id, -1);
   }
-
-  const perClusterModularity = computeCommunityModularity(
-    edges,
-    details.communities,
-    details.resolution
-  );
 
   // Strip verbose empty fields; compact JSON when nodes.length > 1000
   const rawNodes = Array.isArray(topology.nodes) ? topology.nodes : [];
@@ -249,7 +328,7 @@ export async function runCluster(opts = {}) {
         name,
         color,
         nodeCount: sortedMembers.length,
-        modularity: perClusterModularity.get(communityId) ?? 0
+        modularity: finalPerClusterModularity.get(communityId) ?? 0
       };
     })
     .sort((a, b) => b.nodeCount - a.nodeCount || a.id - b.id);
@@ -286,10 +365,13 @@ export async function runCluster(opts = {}) {
       effectiveWeights: stats.effectiveWeights,
       modularity,
       prunedPercent: stats.prunedPercent,
-      communityCount: details.count,
+      communityCount: clusters.length,
+      mergedTinyClusters,
       resolution: details.resolution,
       moves: details.moves,
       nodeCount: outputNodes.length,
+      rawNodeCount: topology.meta?.rawNodeCount ?? topology.meta?.totalRawNodes ?? outputNodes.length,
+      keptNodeCount: topology.meta?.keptNodeCount ?? outputNodes.length,
       clusteredNodeCount: nodes.length,
       excludedRootCount: excludedRootNodes.length,
       edgeCount: clusteredEdges.length,
@@ -344,7 +426,7 @@ export async function runCluster(opts = {}) {
     `Edge types: hierarchy=${stats.edgeCountsByType.hierarchy}, tokenShare=${stats.edgeCountsByType.tokenShare}, eventBinding=${stats.edgeCountsByType.eventBinding}, dataBinding=${stats.edgeCountsByType.dataBinding}, spatialNear=${stats.edgeCountsByType.spatialNear}`
   );
   console.error(
-    `Louvain modularity: ${modularity} | Communities: ${details.count} | Intra-cluster edges: ${output.meta.intraClusterEdges} | Cross-cluster edges: ${crossClusterEdges}`
+    `Louvain modularity: ${modularity} | Communities: ${clusters.length} (merged ${mergedTinyClusters} tiny/singleton) | Intra-cluster edges: ${output.meta.intraClusterEdges} | Cross-cluster edges: ${crossClusterEdges}`
   );
   console.error('');
 

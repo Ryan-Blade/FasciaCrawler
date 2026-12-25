@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { readdir, readFile, rm, stat } from 'node:fs/promises';
+import { readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +12,7 @@ import {
   scanAndCluster
 } from './engine/stratumEngine.js';
 import { runStaticExtract } from './extractor/staticExtractor.js';
+import { extractStaticHtmlCluster } from './extractor/staticHtmlExtractor.js';
 import { exportDesktopBlueprint } from './extractor/desktopBlueprintExporter.js';
 import { classifyScripts } from './extractor/classify.js';
 import { probeFeature } from './extractor/behavioralProbe.js';
@@ -24,6 +26,7 @@ const ROOT = path.resolve(__dirname, '..');
 const VAULT_DIR = path.join(ROOT, 'vault');
 const PORT = Number(process.env.PORT || 3234);
 const VALID_EXTRACT_MODES = new Set(['auto', 'static', 'behavioral']);
+const extractCache = new Map(); // cacheKey -> { slug, manifestPath, bundlePath, cachedAt }
 let isScanning = false;
 const MAX_EXTERNAL_SCRIPT_BYTES = 250 * 1024;
 const SKIP_SCRIPT_URL_RE = /(google-analytics|googletagmanager|gtag|analytics|doubleclick|facebook\.net|connect\.facebook|hotjar|segment\.io|clarity\.ms|sentry|mixpanel|amplitude|intercom|adsbygoogle|telemetry|beacon)/i;
@@ -55,11 +58,118 @@ function deriveSitePrefix(sourceUrl) {
   return slugify(baseName);
 }
 
+function normalizeTargetForCache(target) {
+  const raw = String(target || '').trim();
+  if (!raw) return '';
+  if (isHttpUrl(raw)) {
+    try {
+      const u = new URL(raw);
+      u.hash = '';
+      return u.href;
+    } catch {
+      return raw;
+    }
+  }
+  return path.resolve(ROOT, raw).replace(/\\/g, '/').toLowerCase();
+}
+
+export function buildExtractCacheKey({ target, clusterId, mode, slug, clusterNodes = [] } = {}) {
+  const normalizedTarget = normalizeTargetForCache(target);
+  const normalizedClusterId =
+    clusterId !== undefined && clusterId !== null && clusterId !== '' && Number.isFinite(Number(clusterId))
+      ? Number(clusterId)
+      : null;
+  const normalizedMode = String(mode || 'auto').toLowerCase();
+  const normalizedSlug = slug ? slugify(slug) : '';
+  const sortedSelectors = (Array.isArray(clusterNodes) ? clusterNodes : [])
+    .map((n) => String(n?.path || n?.domPath || n?.label || n?.id || '').trim())
+    .filter(Boolean)
+    .sort();
+
+  const payload = JSON.stringify({
+    target: normalizedTarget,
+    clusterId: normalizedClusterId,
+    mode: normalizedMode,
+    slug: normalizedSlug,
+    selectors: sortedSelectors
+  });
+  return createHash('sha256').update(payload).digest('hex');
+}
+
+async function verifyCachedExtractEntry(slug) {
+  const vaultDir = path.resolve(VAULT_DIR, slug);
+  const manifestPath = path.join(vaultDir, 'manifest.json');
+  const bundlePath = path.join(vaultDir, 'dist', 'widget.bundle.js');
+  try {
+    await Promise.all([stat(manifestPath), stat(bundlePath)]);
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+    return { slug, manifestPath, bundlePath, manifest };
+  } catch {
+    return null;
+  }
+}
+
+async function lookupExtractCache(cacheKey) {
+  if (!cacheKey) return null;
+
+  // Tier 1: In-memory Map lookup
+  const memEntry = extractCache.get(cacheKey);
+  if (memEntry) {
+    const verified = await verifyCachedExtractEntry(memEntry.slug);
+    if (verified) return verified;
+    extractCache.delete(cacheKey);
+  }
+
+  // Tier 2: Disk persistence lookup across vault/*/manifest.json
+  let dirEntries;
+  try {
+    dirEntries = await readdir(VAULT_DIR, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+
+  for (const dirent of dirEntries) {
+    if (!dirent.isDirectory()) continue;
+    const slug = dirent.name;
+    const manifestPath = path.join(VAULT_DIR, slug, 'manifest.json');
+    let manifest;
+    try {
+      manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+    } catch {
+      continue;
+    }
+    if (manifest?.cacheKey !== cacheKey) continue;
+
+    const verified = await verifyCachedExtractEntry(slug);
+    if (verified) {
+      extractCache.set(cacheKey, {
+        slug: verified.slug,
+        manifestPath: verified.manifestPath,
+        bundlePath: verified.bundlePath,
+        cachedAt: manifest.createdAt || new Date().toISOString()
+      });
+      return verified;
+    }
+  }
+
+  return null;
+}
+
+function evictExtractCacheBySlug(slug) {
+  for (const [key, entry] of extractCache.entries()) {
+    if (entry.slug === slug) {
+      extractCache.delete(key);
+    }
+  }
+}
+
 async function resolveExtractionTarget({ clusterId, slug, source, rootSelector, clustersPath = 'output/clusters.json' }) {
   let resolvedSource = source ? String(source).trim() : null;
   let resolvedRootSelector = rootSelector ? String(rootSelector).trim() : null;
   let resolvedSlug = slug ? slugify(slug) : null;
   let cluster = null;
+  let clustersData = null;
+  let clusterNodes = [];
   let hasClusterInteractivity = true; // default true for direct source+rootSelector calls
 
   const validClusterId =
@@ -68,7 +178,7 @@ async function resolveExtractionTarget({ clusterId, slug, source, rootSelector, 
   if (validClusterId) {
     const numericId = Number(clusterId);
     const absClusters = path.resolve(ROOT, clustersPath);
-    const clustersData = JSON.parse(await readFile(absClusters, 'utf8'));
+    clustersData = JSON.parse(await readFile(absClusters, 'utf8'));
     cluster = (clustersData.clusters || []).find((c) => Number(c.id) === numericId);
     if (!cluster) {
       throw new Error(`Cluster ${numericId} not found in ${clustersPath}`);
@@ -94,7 +204,8 @@ async function resolveExtractionTarget({ clusterId, slug, source, rootSelector, 
             .filter((n) => Number(n.clusterId) === numericId)
             .map((n) => n.id)
         );
-    const clusterNodes = (clustersData.nodes || []).filter((n) => memberIds.has(n.id));
+    const clusterNodesList = (clustersData.nodes || []).filter((n) => memberIds.has(n.id));
+    clusterNodes = clusterNodesList;
     const rootNodes = clusterNodes.filter((n) => {
       const pid = n.parentId !== undefined ? n.parentId : n.parent;
       return !pid || !memberIds.has(pid);
@@ -133,10 +244,10 @@ async function resolveExtractionTarget({ clusterId, slug, source, rootSelector, 
       const attrs = n.attributes || n.platformRaw?.attributes || {};
       const role = (attrs.role || '').toLowerCase();
       const inputType = (attrs.type || '').toLowerCase();
-      if (role === 'switch' || role === 'tab') return true;
-      if (tag === 'select') return true;
+      if (role === 'button' || role === 'switch' || role === 'tab') return true;
+      if (attrs.onclick !== undefined) return true;
+      if (tag === 'form' || tag === 'select' || tag === 'textarea' || tag === 'button') return true;
       if (tag === 'input' && inputType !== 'hidden') return true;
-      if (tag === 'button' && inputType !== 'submit') return true;
       return false;
     });
 
@@ -147,10 +258,12 @@ async function resolveExtractionTarget({ clusterId, slug, source, rootSelector, 
 
   return {
     cluster,
+    clusterNodes,
     source: resolvedSource,
     rootSelector: resolvedRootSelector,
     slug: resolvedSlug,
-    hasClusterInteractivity
+    hasClusterInteractivity,
+    scanMode: clustersData?.meta?.scanMode || null
   };
 }
 
@@ -486,7 +599,8 @@ const server = http.createServer(async (req, res) => {
           pid: body.pid,
           title: body.title,
           maxNodes: body.maxNodes,
-          rootSelector: body.rootSelector
+          rootSelector: body.rootSelector,
+          mode: body.mode || 'auto'
         });
         sendJson(res, 200, result);
       } catch (err) {
@@ -544,6 +658,8 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const body = await readJsonBody(req);
+      const reqStart = performance.now();
+      const forceExtract = body.force === true;
       const requestedMode = String(body.mode || 'auto').toLowerCase();
       if (!VALID_EXTRACT_MODES.has(requestedMode)) {
         sendJson(res, 400, { error: `Invalid mode "${requestedMode}". Use "auto", "static", or "behavioral".` });
@@ -582,6 +698,7 @@ const server = http.createServer(async (req, res) => {
               manifest: exported.manifest,
               paths: buildVaultPaths(exported.manifest.slug, false, exported.manifest),
               modeUsed: 'desktop-blueprint',
+              cached: false,
               extractMs,
               classification: {
                 mode: 'desktop-blueprint',
@@ -609,6 +726,33 @@ const server = http.createServer(async (req, res) => {
         clustersPath: body.clustersPath ? String(body.clustersPath) : undefined
       });
 
+      const cacheKey = buildExtractCacheKey({
+        target: target.source,
+        clusterId: hasClusterId ? Number(body.clusterId) : null,
+        mode: requestedMode,
+        slug: body.slug ? String(body.slug) : '',
+        clusterNodes: target.clusterNodes
+      });
+
+      if (!forceExtract) {
+        const cached = await lookupExtractCache(cacheKey);
+        if (cached) {
+          const extractMs = Math.round(performance.now() - reqStart);
+          const modeUsed = cached.manifest.extractorMode || (requestedMode === 'auto' ? 'static' : requestedMode);
+          const hasTrace = modeUsed === 'behavioral' || Boolean(cached.manifest.files?.trace);
+          console.log(`[perf] /api/extract (cache-hit) cluster=${body.clusterId ?? target.rootSelector}: ${extractMs}ms`);
+          sendJson(res, 200, {
+            manifest: cached.manifest,
+            paths: buildVaultPaths(cached.slug, hasTrace, cached.manifest),
+            modeUsed,
+            cached: true,
+            extractMs,
+            classification: null
+          });
+          return;
+        }
+      }
+
       let modeUsed = requestedMode;
       let classification = null;
 
@@ -632,6 +776,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       let result;
+      let perfMode = 'playwright';
       const extractStart = performance.now();
       const extractLabel = `[perf] /api/extract (${modeUsed}) cluster=${body.clusterId ?? target.rootSelector}`;
       console.time(extractLabel);
@@ -652,12 +797,29 @@ const server = http.createServer(async (req, res) => {
             sendJson(res, 400, { error: 'Static extraction requires a numeric clusterId.' });
             return;
           }
-          result = await runStaticExtract({
-            clusterId: Number(body.clusterId),
-            slug: target.slug || undefined,
-            source: target.source || undefined,
-            clustersPath: body.clustersPath ? String(body.clustersPath) : undefined
-          });
+          if (requestedMode === 'auto' && target.scanMode === 'static-fast' && !target.hasClusterInteractivity) {
+            try {
+              result = await extractStaticHtmlCluster({
+                clusterId: Number(body.clusterId),
+                slug: target.slug || undefined,
+                source: target.source || undefined,
+                clustersPath: body.clustersPath ? String(body.clustersPath) : undefined
+              });
+              perfMode = 'static-fast';
+              modeUsed = 'static-fast';
+            } catch (fastErr) {
+              console.error(`[extract] static-fast fallback to Playwright (${fastErr.message})`);
+            }
+          }
+          if (!result) {
+            result = await runStaticExtract({
+              clusterId: Number(body.clusterId),
+              slug: target.slug || undefined,
+              source: target.source || undefined,
+              clustersPath: body.clustersPath ? String(body.clustersPath) : undefined
+            });
+            perfMode = 'playwright';
+          }
         }
       } catch (err) {
         const detail = err.message || 'Unknown extraction error';
@@ -673,12 +835,28 @@ const server = http.createServer(async (req, res) => {
       }
 
       const extractMs = result.extractMs ?? Math.round(performance.now() - extractStart);
+      console.log(`[perf] mode=${perfMode} fetch/nav=${result.navMs ?? result.fetchMs ?? 0}ms walk=0ms cluster=0ms extract=${extractMs}ms`);
       const slug = result.manifest.slug;
-      const hasTrace = modeUsed === 'behavioral' || Boolean(result.manifest.files?.trace);
+      const manifestWithCacheKey = { ...result.manifest, cacheKey };
+      const savedManifestPath = path.join(VAULT_DIR, slug, 'manifest.json');
+      const savedBundlePath = path.join(VAULT_DIR, slug, 'dist', 'widget.bundle.js');
+      try {
+        await writeFile(savedManifestPath, JSON.stringify(manifestWithCacheKey, null, 2), 'utf8');
+        extractCache.set(cacheKey, {
+          slug,
+          manifestPath: savedManifestPath,
+          bundlePath: savedBundlePath,
+          cachedAt: new Date().toISOString()
+        });
+      } catch (err) {
+        console.error(`[extract cache] Failed to persist cacheKey for ${slug}: ${err.message}`);
+      }
+      const hasTrace = modeUsed === 'behavioral' || Boolean(manifestWithCacheKey.files?.trace);
       sendJson(res, 200, {
-        manifest: result.manifest,
-        paths: buildVaultPaths(slug, hasTrace, result.manifest),
+        manifest: manifestWithCacheKey,
+        paths: buildVaultPaths(slug, hasTrace, manifestWithCacheKey),
         modeUsed,
+        cached: false,
         extractMs,
         classification
       });
@@ -714,6 +892,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       await rm(targetDir, { recursive: true, force: true });
+      evictExtractCacheBySlug(slug);
       sendJson(res, 200, { deleted: slug });
       return;
     }

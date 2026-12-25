@@ -261,10 +261,11 @@ export async function probeFeature({
       }
 
       function escapeIdSelector(id) {
-        if (/^\d/.test(id) || /[^A-Za-z0-9_-]/.test(id)) {
-          return `[id="${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`;
+        const raw = String(id || '').trim();
+        if (/^[A-Za-z_][A-Za-z0-9_-]*$/.test(raw)) {
+          return `#${raw}`;
         }
-        return `#${CSS.escape(id)}`;
+        return `[id="${raw.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`;
       }
 
       window.__stratumSafeQuerySelector = safeQuerySelector;

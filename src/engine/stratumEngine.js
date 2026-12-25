@@ -77,7 +77,7 @@ export async function scanAndCluster({
     const topo = await scanWindowsApp({
       pid: numPid,
       title: numPid > 0 ? '' : cleanTitle,
-      maxNodes: maxNodes || 2500,
+      maxNodes: maxNodes || 800,
       outputPath: TOPOLOGY_PATH
     });
     resolvedTarget = topo.meta.source;

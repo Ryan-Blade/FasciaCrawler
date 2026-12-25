@@ -10,8 +10,8 @@ const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '..', '..');
 const PS_SCRIPT = path.join(__dirname, 'winUiaDump.ps1');
 const DEFAULT_OUTPUT = 'output/topology.json';
-const DEFAULT_MAX_NODES = 2500;
-const DEFAULT_MAX_DEPTH = 14;
+const DEFAULT_MAX_NODES = 800;
+const DEFAULT_MAX_DEPTH = 12;
 
 const UIA_ROLE_MAP = {
   Button: 'button',

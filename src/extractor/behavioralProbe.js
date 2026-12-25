@@ -12,7 +12,8 @@ const VIEWPORT = { width: 1280, height: 900 };
 const DEFAULT_VAULT_DIR = 'vault';
 const REMOTE_GOTO_TIMEOUT_MS = 25000;
 const REMOTE_SETTLE_WAIT_MS = 800;
-const ACTION_SETTLE_MS = 120;
+const PROBE_IDLE_MS = 150;
+const PROBE_MAX_WAIT_MS = 800;
 const ACTION_TIMEOUT_MS = 2000;
 const MAX_INTERACTIVE_CONTROLS = 12;
 const CHROMIUM_ARGS = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
@@ -165,7 +166,8 @@ export async function probeFeature({
       const state = {
         observer: null,
         root: null,
-        records: []
+        records: [],
+        lastMutationAt: 0
       };
 
       function labelNode(node) {
@@ -279,6 +281,7 @@ export async function probeFeature({
         state.records = [];
 
         state.observer = new MutationObserver((mutations) => {
+          state.lastMutationAt = performance.now();
           for (const m of mutations) {
             if (m.type === 'attributes') {
               const newVal =
@@ -325,6 +328,26 @@ export async function probeFeature({
         const drained = state.records.slice();
         state.records = [];
         return drained;
+      };
+
+      // Resolves once `idleMs` (150ms) elapses after the last mutation, capped at `maxMs` (800ms).
+      window.__stratumWaitForIdle = function (idleMs = 150, maxMs = 800) {
+        return new Promise((resolve) => {
+          const startedAt = performance.now();
+          const check = () => {
+            const now = performance.now();
+            const elapsed = now - startedAt;
+            const lastEventAt = state.lastMutationAt >= startedAt ? state.lastMutationAt : startedAt;
+            const quietFor = now - lastEventAt;
+            if (quietFor >= idleMs || elapsed >= maxMs) {
+              resolve({ elapsed: Math.round(elapsed), quietFor: Math.round(quietFor) });
+              return;
+            }
+            const nextDelay = Math.min(40, Math.max(10, idleMs - quietFor), Math.max(10, maxMs - elapsed));
+            setTimeout(check, nextDelay);
+          };
+          setTimeout(check, Math.min(40, idleMs));
+        });
       };
 
       // Record selector for auto-attach if provided later
@@ -555,6 +578,32 @@ export async function probeFeature({
           locator = page.locator(strippedSel).first();
         }
       }
+
+      // Skip hidden or zero-area controls inside collapsed menus instead of waiting for timeouts
+      const visible = await locator.isVisible().catch(() => false);
+      const box = visible ? await locator.boundingBox().catch(() => null) : null;
+      if (!visible || !box || box.width <= 0 || box.height <= 0) {
+        steps.push({
+          stepIndex: i,
+          skipped: true,
+          skipReason: 'Control is hidden or has zero-area bounding box',
+          action: {
+            type: item.actionType,
+            controlSelector: ctrl.selector,
+            controlKind: ctrl.kind,
+            label: ctrl.label,
+            note: item.note,
+            ...(item.value !== undefined ? { value: item.value } : {})
+          },
+          beforeSnapshot,
+          afterSnapshot: beforeSnapshot,
+          domDiffs: [],
+          textChanges: [],
+          classChanges: []
+        });
+        continue;
+      }
+
       let actionError = null;
       try {
         if (item.actionType === 'click') {
@@ -568,7 +617,10 @@ export async function probeFeature({
         actionError = err.message;
       }
 
-      await page.waitForTimeout(ACTION_SETTLE_MS);
+      await page.evaluate(
+        ({ idleMs, maxMs }) => window.__stratumWaitForIdle(idleMs, maxMs),
+        { idleMs: PROBE_IDLE_MS, maxMs: PROBE_MAX_WAIT_MS }
+      );
       const domDiffs = await page.evaluate(() => window.__stratumDrainMutations());
       const afterSnapshot = await captureSnapshot();
 
@@ -625,10 +677,18 @@ export async function probeFeature({
       [...observedDynamicClasses]
     );
 
+    const stepsWithChanges = steps.filter(
+      (s) => s.textChanges.length > 0 || s.classChanges.length > 0 || s.domDiffs.length > 0
+    );
+    const skippedSteps = steps.filter((s) => s.skipped).length;
+    const status = stepsWithChanges.length > 0 ? 'behavioral' : 'static-noop';
+
     const trace = {
       source: sourceLabel,
       rootSelector,
       slug: finalSlug,
+      status,
+      confidence: status,
       createdAt: new Date().toISOString(),
       initialMarkup: initialSnapshot.markup,
       initialStyles: cssResult.css,
@@ -652,12 +712,9 @@ export async function probeFeature({
     await writeFile(tracePath, JSON.stringify(trace, null, 2), 'utf8');
 
     // Clear summary log
-    const stepsWithChanges = steps.filter(
-      (s) => s.textChanges.length > 0 || s.classChanges.length > 0 || s.domDiffs.length > 0
-    );
     console.log(`Probed ${sourceLabel} (${rootSelector}) -> ${path.relative(process.cwd(), tracePath)}`);
     console.log(
-      `  Controls: ${interactiveControls.length} | Steps executed: ${steps.length} (${stepsWithChanges.length} produced DOM transitions)`
+      `  Status: ${status} | Controls: ${interactiveControls.length} | Steps: ${steps.length} (${stepsWithChanges.length} transitioned, ${skippedSteps} hidden skipped)`
     );
     console.log(
       `  CSS: ${cssResult.ruleCount} rules, ${cssResult.customPropertyCount} :host vars | Observed classes: ${[...observedDynamicClasses].join(', ') || 'none'}`

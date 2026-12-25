@@ -2,8 +2,8 @@ param(
     [switch]$ListWindows,
     [int]$ProcessId = 0,
     [string]$Title = '',
-    [int]$MaxNodes = 2500,
-    [int]$MaxDepth = 14
+    [int]$MaxNodes = 800,
+    [int]$MaxDepth = 12
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,51 +13,41 @@ Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -AssemblyName WindowsBase
 
-function ConvertTo-SafeNumber {
-    param([double]$Value)
-    if ([double]::IsNaN($Value) -or [double]::IsInfinity($Value)) {
-        return 0
-    }
-    return [math]::Round($Value, 2)
-}
-
 function Convert-Rect {
     param($Rect)
     try {
         if ($null -eq $Rect -or $Rect.IsEmpty) {
-            return @{ x = 0; y = 0; w = 0; h = 0 }
+            return $null
         }
-        $x = ConvertTo-SafeNumber $Rect.X
-        $y = ConvertTo-SafeNumber $Rect.Y
-        $w = ConvertTo-SafeNumber $Rect.Width
-        $h = ConvertTo-SafeNumber $Rect.Height
-        if ($w -lt 0) { $w = 0 }
-        if ($h -lt 0) { $h = 0 }
-        return @{ x = $x; y = $y; w = $w; h = $h }
+        $rx = [double]$Rect.X
+        $ry = [double]$Rect.Y
+        $rw = [double]$Rect.Width
+        $rh = [double]$Rect.Height
+        if (
+            [double]::IsNaN($rx) -or [double]::IsInfinity($rx) -or
+            [double]::IsNaN($ry) -or [double]::IsInfinity($ry) -or
+            [double]::IsNaN($rw) -or [double]::IsInfinity($rw) -or
+            [double]::IsNaN($rh) -or [double]::IsInfinity($rh)
+        ) {
+            return $null
+        }
+        if ($rw -lt 0) { $rw = 0 }
+        if ($rh -lt 0) { $rh = 0 }
+        return [ordered]@{
+            x = [math]::Round($rx, 2)
+            y = [math]::Round($ry, 2)
+            w = [math]::Round($rw, 2)
+            h = [math]::Round($rh, 2)
+        }
     }
     catch {
-        return @{ x = 0; y = 0; w = 0; h = 0 }
+        return $null
     }
-}
-
-function Get-ElementBounds {
-    param($Element)
-    $b = @{ x = 0; y = 0; w = 0; h = 0 }
-    try {
-        $b = Convert-Rect $Element.Cached.BoundingRectangle
-    }
-    catch {}
-    if ($b.w -le 0 -or $b.h -le 0) {
-        try {
-            $b = Convert-Rect $Element.Current.BoundingRectangle
-        }
-        catch {}
-    }
-    return $b
 }
 
 function Test-RectIntersects {
     param($A, $B)
+    if ($null -eq $A -or $null -eq $B) { return $false }
     if ($A.w -le 0 -or $A.h -le 0 -or $B.w -le 0 -or $B.h -le 0) { return $false }
     if (($A.x + $A.w) -le $B.x -or ($B.x + $B.w) -le $A.x) { return $false }
     if (($A.y + $A.h) -le $B.y -or ($B.y + $B.h) -le $A.y) { return $false }
@@ -94,27 +84,6 @@ function Get-ControlTypeShortName {
     }
 }
 
-function Get-SupportedPatternNames {
-    param($Element)
-    $names = New-Object System.Collections.Generic.List[string]
-    try {
-        $patterns = $Element.GetSupportedPatterns()
-        foreach ($pat in $patterns) {
-            if ($null -eq $pat -or [string]::IsNullOrWhiteSpace($pat.ProgrammaticName)) { continue }
-            $pName = [string]$pat.ProgrammaticName
-            $pName = $pName -replace 'PatternIdentifiers\.Pattern$', ''
-            $pName = $pName -replace 'Pattern$', ''
-            if ($pName -and -not $names.Contains($pName)) {
-                $names.Add($pName)
-            }
-        }
-    }
-    catch {
-        # Element may have become unavailable or deny pattern inspection
-    }
-    return $names.ToArray()
-}
-
 function Write-JsonStdout {
     param($Data, [switch]$AsArray)
     if ($AsArray) {
@@ -126,6 +95,7 @@ function Write-JsonStdout {
     [Console]::Out.WriteLine($json)
 }
 
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
 $root = [System.Windows.Automation.AutomationElement]::RootElement
 $topChildren = $root.FindAll(
     [System.Windows.Automation.TreeScope]::Children,
@@ -212,32 +182,16 @@ if ($null -eq $targetEl) {
     exit 2
 }
 
-$cacheRequest = New-Object System.Windows.Automation.CacheRequest
-$cacheRequest.TreeScope = [System.Windows.Automation.TreeScope]::Element
-$cacheRequest.Add([System.Windows.Automation.AutomationElement]::ControlTypeProperty) | Out-Null
-$cacheRequest.Add([System.Windows.Automation.AutomationElement]::NameProperty) | Out-Null
-$cacheRequest.Add([System.Windows.Automation.AutomationElement]::AutomationIdProperty) | Out-Null
-$cacheRequest.Add([System.Windows.Automation.AutomationElement]::ClassNameProperty) | Out-Null
-$cacheRequest.Add([System.Windows.Automation.AutomationElement]::BoundingRectangleProperty) | Out-Null
-$cacheRequest.Add([System.Windows.Automation.AutomationElement]::IsOffscreenProperty) | Out-Null
-$cacheRequest.Add([System.Windows.Automation.AutomationElement]::IsEnabledProperty) | Out-Null
-$cacheRequest.Add([System.Windows.Automation.AutomationElement]::FrameworkIdProperty) | Out-Null
-
-$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-$cachedRoot = $targetEl.GetUpdatedCache($cacheRequest)
-
+# Read top-level window metadata once before activating the cached-only subtree request
 $targetPid = 0
-$targetTitle = ''
 $targetHandle = 0
 $isMinimized = $false
 $warning = $null
+$liveWinBounds = $null
 
-try { $targetPid = [int]$cachedRoot.Current.ProcessId } catch {}
-try { $targetTitle = ([string]$cachedRoot.Cached.Name).Trim() } catch {}
-try { $targetHandle = [int]$cachedRoot.Current.NativeWindowHandle } catch {}
-
-$winBounds = Get-ElementBounds -Element $cachedRoot
-
+try { $targetPid = [int]$targetEl.Current.ProcessId } catch {}
+try { $targetHandle = [int]$targetEl.Current.NativeWindowHandle } catch {}
+try { $liveWinBounds = Convert-Rect $targetEl.Current.BoundingRectangle } catch {}
 try {
     $wp = $targetEl.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
     if ($wp -and ([string]$wp.Current.WindowVisualState) -eq 'Minimized') {
@@ -246,13 +200,54 @@ try {
 }
 catch {}
 
-if ($isMinimized -or $winBounds.w -le 0 -or $winBounds.h -le 0) {
+# Configure bulk CacheRequest: Subtree scope, ControlView filter, AutomationElementMode = None
+# (eliminates per-node COM IPC roundtrips; all node reads come strictly from Cached.* in memory).
+$cacheRequest = New-Object System.Windows.Automation.CacheRequest
+$cacheRequest.TreeScope = [System.Windows.Automation.TreeScope]::Element -bor [System.Windows.Automation.TreeScope]::Subtree
+$cacheRequest.TreeFilter = [System.Windows.Automation.Automation]::ControlViewCondition
+$cacheRequest.AutomationElementMode = [System.Windows.Automation.AutomationElementMode]::None
+$cacheRequest.Add([System.Windows.Automation.AutomationElement]::NameProperty) | Out-Null
+$cacheRequest.Add([System.Windows.Automation.AutomationElement]::ControlTypeProperty) | Out-Null
+$cacheRequest.Add([System.Windows.Automation.AutomationElement]::AutomationIdProperty) | Out-Null
+$cacheRequest.Add([System.Windows.Automation.AutomationElement]::ClassNameProperty) | Out-Null
+$cacheRequest.Add([System.Windows.Automation.AutomationElement]::BoundingRectangleProperty) | Out-Null
+$cacheRequest.Add([System.Windows.Automation.AutomationElement]::IsOffscreenProperty) | Out-Null
+
+$cachedRoot = $null
+$cacheScope = $cacheRequest.Activate()
+try {
+    $cachedRoot = $targetEl.FindFirst(
+        [System.Windows.Automation.TreeScope]::Element,
+        [System.Windows.Automation.Condition]::TrueCondition
+    )
+}
+finally {
+    if ($null -ne $cacheScope) {
+        $cacheScope.Dispose()
+    }
+}
+
+if ($null -eq $cachedRoot) {
+    [Console]::Error.WriteLine("Failed to fetch cached UIA root for pid=$ProcessId.")
+    exit 3
+}
+
+$targetTitle = ''
+try { $targetTitle = ([string]$cachedRoot.Cached.Name).Trim() } catch {}
+$winBounds = $liveWinBounds
+if ($null -eq $winBounds) {
+    try { $winBounds = Convert-Rect $cachedRoot.Cached.BoundingRectangle } catch {}
+}
+
+$hasValidWinBounds = ($null -ne $winBounds -and $winBounds.w -gt 0 -and $winBounds.h -gt 0)
+if ($isMinimized -or (-not $hasValidWinBounds)) {
     $warning = 'Window is minimized; restore it to capture spatial layout'
     [Console]::Error.WriteLine("[winUiaDump] Warning: $warning")
 }
 
 $targetProcName = Get-ProcessNameSafe -TargetPid $targetPid
 
+# Walk CachedChildren / Cached.* strictly in memory with MaxDepth (default 12) and MaxNodes (default 800)
 $nodes = New-Object System.Collections.Generic.List[object]
 $queue = New-Object System.Collections.Generic.Queue[object]
 $queue.Enqueue(@{ element = $cachedRoot; parentIndex = -1; depth = 0 })
@@ -276,26 +271,21 @@ while ($queue.Count -gt 0) {
     $name = ''
     $automationId = ''
     $className = ''
-    $frameworkId = ''
     $isOffscreen = $false
-    $isEnabled = $true
-    $bounds = @{ x = 0; y = 0; w = 0; h = 0 }
+    $bounds = $null
 
     try { $controlType = Get-ControlTypeShortName $el.Cached.ControlType } catch {}
     try { if ($el.Cached.Name) { $name = ([string]$el.Cached.Name).Trim() } } catch {}
     try { if ($el.Cached.AutomationId) { $automationId = ([string]$el.Cached.AutomationId).Trim() } } catch {}
     try { if ($el.Cached.ClassName) { $className = ([string]$el.Cached.ClassName).Trim() } } catch {}
-    try { if ($el.Cached.FrameworkId) { $frameworkId = ([string]$el.Cached.FrameworkId).Trim() } } catch {}
     try { $isOffscreen = [bool]$el.Cached.IsOffscreen } catch {}
-    try { $isEnabled = [bool]$el.Cached.IsEnabled } catch {}
-    $bounds = Get-ElementBounds -Element $el
+    try { $bounds = Convert-Rect $el.Cached.BoundingRectangle } catch { $bounds = $null }
 
-    # Mark visible whenever positive area and not genuinely outside the window bounds
-    $hasPositiveBounds = ($bounds.w -gt 0 -and $bounds.h -gt 0)
-    $insideWindow = if ($winBounds.w -gt 0 -and $winBounds.h -gt 0) {
+    $hasPositiveBounds = ($null -ne $bounds -and $bounds.w -gt 0 -and $bounds.h -gt 0)
+    $insideWindow = if ($hasValidWinBounds) {
         Test-RectIntersects -A $bounds -B $winBounds
     } else {
-        $true
+        $hasPositiveBounds
     }
     $isVisible = $hasPositiveBounds -and $insideWindow -and (-not $isMinimized)
     if (-not $hasPositiveBounds) {
@@ -304,7 +294,6 @@ while ($queue.Count -gt 0) {
         $isOffscreen = $false
     }
 
-    $patterns = @(Get-SupportedPatternNames -Element $el)
     $nodeIndex = $nodes.Count
 
     $nodes.Add([ordered]@{
@@ -315,32 +304,45 @@ while ($queue.Count -gt 0) {
             name         = $name
             automationId = $automationId
             className    = $className
-            frameworkId  = $frameworkId
+            frameworkId  = ''
             isOffscreen  = $isOffscreen
             isVisible    = $isVisible
-            isEnabled    = $isEnabled
+            isEnabled    = $true
             bounds       = $bounds
-            patterns     = $patterns
+            patterns     = @()
         })
 
     if ($depth -lt $MaxDepth -and $nodes.Count -lt $MaxNodes) {
         try {
-            $child = $walker.GetFirstChild($el, $cacheRequest)
-            while ($null -ne $child) {
-                $queue.Enqueue(@{ element = $child; parentIndex = $nodeIndex; depth = $depth + 1 })
-                try {
-                    $child = $walker.GetNextSibling($child, $cacheRequest)
-                }
-                catch {
-                    $child = $null
+            $children = $el.CachedChildren
+            if ($null -ne $children) {
+                $childCount = $children.Count
+                for ($ci = 0; $ci -lt $childCount; $ci++) {
+                    if (($nodes.Count + $queue.Count) -ge ($MaxNodes * 2)) {
+                        $truncated = $true
+                        break
+                    }
+                    $queue.Enqueue(@{ element = $children.Item($ci); parentIndex = $nodeIndex; depth = $depth + 1 })
                 }
             }
         }
         catch {
-            # Ignore unreadable subtrees
+            # Ignore unreadable cached child collections
         }
     }
+    elseif ($depth -ge $MaxDepth) {
+        try {
+            $children = $el.CachedChildren
+            if ($null -ne $children -and $children.Count -gt 0) {
+                $truncated = $true
+            }
+        }
+        catch {}
+    }
 }
+
+$sw.Stop()
+[Console]::Error.WriteLine("[winUiaDump] nodes=$($nodes.Count) seen=$totalSeen truncated=$truncated maxNodes=$MaxNodes maxDepth=$MaxDepth time=$($sw.ElapsedMilliseconds)ms")
 
 $payload = [ordered]@{
     pid          = $targetPid

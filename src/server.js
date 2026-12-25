@@ -485,7 +485,8 @@ const server = http.createServer(async (req, res) => {
           target: body.target,
           pid: body.pid,
           title: body.title,
-          maxNodes: body.maxNodes
+          maxNodes: body.maxNodes,
+          rootSelector: body.rootSelector
         });
         sendJson(res, 200, result);
       } catch (err) {

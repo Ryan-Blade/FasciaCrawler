@@ -899,7 +899,11 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null, options = {
         ? envCap
         : DEFAULT_MAX_NODES;
   const blockHeavyResources =
-    options.blockHeavyResources !== undefined ? Boolean(options.blockHeavyResources) : isRemoteUrl;
+    options.blockHeavyResources !== undefined ? Boolean(options.blockHeavyResources) : true;
+  const rootSelector =
+    typeof options.rootSelector === 'string' && options.rootSelector.trim() !== ''
+      ? options.rootSelector.trim()
+      : null;
 
   let targetUrl;
   let sourceLabel;
@@ -998,18 +1002,27 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null, options = {
       totalRawNodes,
       skippedWrappers,
       skippedHidden,
-      skippedLeafNoise
+      skippedLeafNoise,
+      skippedFoldedSiblings,
+      foldedGroups
     } = await page.evaluate(
-      ({ maxNodesCap, leafNoiseThreshold }) => {
-      const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT']);
+      ({ maxNodesCap, leafNoiseThreshold, rootSel }) => {
+      const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'LINK', 'META']);
       const WRAPPER_TAGS = new Set(['div', 'span']);
       const LEAF_NOISE_TAGS = new Set(['sup', 'sub', 'b', 'i', 'em', 'strong', 'small', 'br', 'wbr', 'cite']);
       const SUBTREE_NOISE_TAGS = new Set(['sup', 'cite']);
       const STRUCTURAL_TAGS = new Set(['nav', 'footer', 'header', 'main', 'aside', 'section', 'article', 'form', 'table', 'ul', 'ol']);
       const HEADING_TAGS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
       const MODAL_DRAWER_RE = /modal|drawer/i;
+      const FOLD_THRESHOLD = 5;
+      const FOLD_KEEP_COUNT = 3;
 
-      const totalDocElements = document.getElementsByTagName('*').length;
+      const scanRoot = rootSel ? document.querySelector(rootSel) : document.body;
+      if (!scanRoot) {
+        throw new Error(`Root selector "${rootSel}" not found on page`);
+      }
+
+      const totalDocElements = scanRoot.getElementsByTagName('*').length;
       const isLargeDocument = totalDocElements > leafNoiseThreshold;
 
       const collectedNodes = [];
@@ -1020,6 +1033,8 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null, options = {
       let wrappersSkipped = 0;
       let hiddenSkipped = 0;
       let leafNoiseSkipped = 0;
+      let foldedSiblingsSkipped = 0;
+      let foldedGroupCount = 0;
 
       const ARIA_ROLE_MAP = {
         button: 'button',
@@ -1171,6 +1186,13 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null, options = {
         return attrs;
       }
 
+      function hasAriaAttribute(el) {
+        for (const attr of el.attributes) {
+          if (attr.name.toLowerCase().startsWith('aria-')) return true;
+        }
+        return false;
+      }
+
       function hasDataAttribute(el) {
         for (const attr of el.attributes) {
           if (attr.name.startsWith('data-')) return true;
@@ -1183,6 +1205,20 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null, options = {
           if (attr.name.toLowerCase().startsWith('on')) return true;
         }
         return false;
+      }
+
+      function getStructuralSignature(el) {
+        const tag = el.tagName.toLowerCase();
+        const rawCls = (el.getAttribute('class') || '').trim();
+        const sortedClasses = rawCls ? rawCls.split(/\s+/).filter(Boolean).sort().join('.') : '';
+        const childTags = [];
+        const kids = el.children;
+        for (let i = 0; i < kids.length; i += 1) {
+          const kt = kids[i].tagName;
+          if (SKIP_TAGS.has(kt)) continue;
+          childTags.push(kt.toLowerCase());
+        }
+        return `${tag}|${sortedClasses}|${childTags.join(',')}`;
       }
 
       function escapeIdSelector(id) {
@@ -1214,7 +1250,10 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null, options = {
 
       function shouldKeepHidden(el) {
         if (el.id && el.id.trim() !== '') return true;
+        if (hasAriaAttribute(el)) return true;
         if (hasDataAttribute(el)) return true;
+        if (hasInlineEventHandler(el)) return true;
+        if ((el.getAttribute('role') || '').trim() !== '') return true;
         const cls = el.getAttribute('class') || '';
         if (MODAL_DRAWER_RE.test(cls)) return true;
         return false;
@@ -1250,7 +1289,70 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null, options = {
         return { skipNode: false, skipSubtree: false };
       }
 
-      function walkElement(el, parentId, parentPath, ancestorHidden, depth, sameTagIndex, sameTagCount) {
+      function walkChildren(kids, parentId, parentPath, nextAncestorHidden, depth) {
+        if (!kids || kids.length === 0) return;
+
+        const tagCounts = new Map();
+        for (let i = 0; i < kids.length; i += 1) {
+          const kt = kids[i].tagName;
+          tagCounts.set(kt, (tagCounts.get(kt) || 0) + 1);
+        }
+
+        // Sibling Template Folding: when > 5 direct children share exact structural signature
+        // (tagName + sorted classList + direct child tag pattern), keep first 3 representatives,
+        // attach repeatCount to the first one, and skip walking the remaining duplicate siblings.
+        let sigTotals = null;
+        if (kids.length > FOLD_THRESHOLD) {
+          sigTotals = new Map();
+          for (let i = 0; i < kids.length; i += 1) {
+            const child = kids[i];
+            if (SKIP_TAGS.has(child.tagName)) continue;
+            const sig = getStructuralSignature(child);
+            sigTotals.set(sig, (sigTotals.get(sig) || 0) + 1);
+          }
+          let anyFoldable = false;
+          for (const cnt of sigTotals.values()) {
+            if (cnt > FOLD_THRESHOLD) {
+              anyFoldable = true;
+              foldedGroupCount += 1;
+            }
+          }
+          if (!anyFoldable) sigTotals = null;
+        }
+
+        const sigSeen = sigTotals ? new Map() : null;
+        const tagSeen = new Map();
+
+        for (let i = 0; i < kids.length; i += 1) {
+          const child = kids[i];
+          const kt = child.tagName;
+          const idx = (tagSeen.get(kt) || 0) + 1;
+          tagSeen.set(kt, idx);
+
+          if (SKIP_TAGS.has(kt)) continue;
+
+          let repeatCount = 0;
+          if (sigTotals) {
+            const sig = getStructuralSignature(child);
+            const totalForSig = sigTotals.get(sig) || 0;
+            if (totalForSig > FOLD_THRESHOLD) {
+              const seenCount = (sigSeen.get(sig) || 0) + 1;
+              sigSeen.set(sig, seenCount);
+              if (seenCount > FOLD_KEEP_COUNT) {
+                foldedSiblingsSkipped += 1;
+                continue;
+              }
+              if (seenCount === 1) {
+                repeatCount = totalForSig;
+              }
+            }
+          }
+
+          walkElement(child, parentId, parentPath, nextAncestorHidden, depth + 1, idx, tagCounts.get(kt), repeatCount);
+        }
+      }
+
+      function walkElement(el, parentId, parentPath, ancestorHidden, depth, sameTagIndex, sameTagCount, repeatCount = 0) {
         if (SKIP_TAGS.has(el.tagName)) return;
         totalSeen += 1;
 
@@ -1263,22 +1365,7 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null, options = {
         if (noise.skipNode) {
           leafNoiseSkipped += 1;
           if (!noise.skipSubtree && !isSvg) {
-            const kids = el.children;
-            if (kids.length > 0) {
-              const tagCounts = new Map();
-              for (let i = 0; i < kids.length; i += 1) {
-                const kt = kids[i].tagName;
-                tagCounts.set(kt, (tagCounts.get(kt) || 0) + 1);
-              }
-              const tagSeen = new Map();
-              for (let i = 0; i < kids.length; i += 1) {
-                const child = kids[i];
-                const kt = child.tagName;
-                const idx = (tagSeen.get(kt) || 0) + 1;
-                tagSeen.set(kt, idx);
-                walkElement(child, parentId, parentPath, ancestorHidden, depth + 1, idx, tagCounts.get(kt));
-              }
-            }
+            walkChildren(el.children, parentId, parentPath, ancestorHidden, depth);
           }
           return;
         }
@@ -1291,14 +1378,16 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null, options = {
           style.visibility === 'hidden' ||
           style.visibility === 'collapse' ||
           parseFloat(style.opacity) === 0;
-        const isVisible = !selfHidden && (rect.width > 0 || rect.height > 0);
+        const isZeroArea = rect.width === 0 && rect.height === 0;
+        const isVisible = !selfHidden && !isZeroArea;
         const directText = getDirectText(el);
 
         const skipWrapper = isEmptyStructuralWrapper(el, directText);
-        const keep = !skipWrapper && (isVisible || shouldKeepHidden(el));
+        const skipZeroAreaDecorative = isZeroArea && !shouldKeepHidden(el) && directText === '';
+        const keep = !skipWrapper && !skipZeroAreaDecorative && (isVisible || shouldKeepHidden(el));
 
         if (!keep) {
-          if (skipWrapper) wrappersSkipped += 1;
+          if (skipWrapper || skipZeroAreaDecorative) wrappersSkipped += 1;
           else hiddenSkipped += 1;
         }
 
@@ -1354,6 +1443,10 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null, options = {
             }
           };
 
+          if (repeatCount > 1) {
+            record.repeatCount = repeatCount;
+          }
+
           collectedNodes.push(record);
           collectedById.set(id, record);
           depthById.set(id, depth);
@@ -1364,28 +1457,15 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null, options = {
           currentId = id;
         }
 
-        // Keep <svg> itself as a leaf node (skip children inside <svg>)
+        // Keep <svg> itself as a single atomic leaf node (do not walk <path>, <g>, <circle>)
         if (isSvg) return;
 
-        const kids = el.children;
-        if (kids.length === 0) return;
-        const tagCounts = new Map();
-        for (let i = 0; i < kids.length; i += 1) {
-          const kt = kids[i].tagName;
-          tagCounts.set(kt, (tagCounts.get(kt) || 0) + 1);
-        }
-        const tagSeen = new Map();
+        // If an element is display:none and has no kept hidden descendants, skip walking unless root
         const nextAncestorHidden = ancestorHidden || style.display === 'none' || parseFloat(style.opacity) === 0;
-        for (let i = 0; i < kids.length; i += 1) {
-          const child = kids[i];
-          const kt = child.tagName;
-          const idx = (tagSeen.get(kt) || 0) + 1;
-          tagSeen.set(kt, idx);
-          walkElement(child, currentId, domPath, nextAncestorHidden, depth + 1, idx, tagCounts.get(kt));
-        }
+        walkChildren(el.children, currentId, domPath, nextAncestorHidden, depth);
       }
 
-      walkElement(document.body, null, '', false, 0, 1, 1);
+      walkElement(scanRoot, null, '', false, 0, 1, 1, 0);
 
       const rawNodeCount = collectedNodes.length;
       let finalNodes = collectedNodes;
@@ -1521,10 +1601,12 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null, options = {
         totalRawNodes: rawNodeCount,
         skippedWrappers: wrappersSkipped,
         skippedHidden: hiddenSkipped,
-        skippedLeafNoise: leafNoiseSkipped
+        skippedLeafNoise: leafNoiseSkipped,
+        skippedFoldedSiblings: foldedSiblingsSkipped,
+        foldedGroups: foldedGroupCount
       };
       },
-      { maxNodesCap: maxNodes, leafNoiseThreshold: LEAF_NOISE_DOC_THRESHOLD }
+      { maxNodesCap: maxNodes, leafNoiseThreshold: LEAF_NOISE_DOC_THRESHOLD, rootSel: rootSelector }
     );
 
     const rawViewport = page.viewportSize() || VIEWPORT;
@@ -1594,9 +1676,12 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null, options = {
         totalRawNodes,
         sampledNodes: nodes.length,
         maxNodes,
+        rootSelector: rootSelector || 'body',
         skippedWrappers,
         skippedHidden,
         skippedLeafNoise,
+        skippedFoldedSiblings,
+        foldedGroups,
         nodeCount: nodes.length,
         visibleNodeCount: nodes.length - hiddenCount,
         hiddenNodeCount: hiddenCount,
@@ -1642,7 +1727,7 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null, options = {
     console.error(`Scanned ${sourceLabel} -> ${path.relative(process.cwd(), outputPath)} (${scanMs}ms)`);
     console.error(`Saved source bundle -> ${path.relative(process.cwd(), bundlePath)} (${styles.length} stylesheets, ${sourceBundle.scripts.length} scripts)`);
     console.error(
-      `Elements: ${totalElementsSeen} seen -> ${totalRawNodes} raw -> ${nodes.length} sampled (cap ${maxNodes}, ${output.meta.visibleNodeCount} visible, ${hiddenCount} hidden, ${skippedLeafNoise} leaf noise skipped, ${skippedWrappers} empty wrappers skipped, ${skippedHidden} hidden skipped)`
+      `Elements: ${totalElementsSeen} seen -> ${totalRawNodes} raw -> ${nodes.length} sampled (cap ${maxNodes}, root ${rootSelector || 'body'}, ${output.meta.visibleNodeCount} visible, ${hiddenCount} hidden, ${skippedFoldedSiblings} siblings folded in ${foldedGroups} group(s), ${skippedLeafNoise} leaf noise skipped, ${skippedWrappers} empty wrappers skipped, ${skippedHidden} hidden skipped)`
     );
     console.error(
       `Scripts: ${parsedScriptCount} parsed, ${failedScriptCount} failed (${scripts.length} inline, ${externalScripts.length} same-origin external, ${skippedExternalScriptCount} external skipped)`
@@ -1661,7 +1746,7 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null, options = {
       ignoreHTTPSErrors: true,
       blockHeavyResources,
       extraBlockedTypes: isRemoteUrl ? ['websocket'] : [],
-      blockUrlRe: isRemoteUrl ? COMBINED_BLOCK_URL_RE : null
+      blockUrlRe: COMBINED_BLOCK_URL_RE
     }
   );
 }
@@ -1681,20 +1766,31 @@ const isEntrypoint =
 if (isEntrypoint) {
   const cliArgs = process.argv.slice(2);
   let cliMaxNodes = null;
+  let cliRootSelector = null;
   const positionalArgs = [];
-  for (const arg of cliArgs) {
+  for (let i = 0; i < cliArgs.length; i += 1) {
+    const arg = cliArgs[i];
     if (arg.startsWith('--max-nodes=')) {
       const parsed = Number(arg.split('=')[1]);
       if (!Number.isInteger(parsed) || parsed <= 0) {
         throw new Error(`Invalid --max-nodes value: ${arg}`);
       }
       cliMaxNodes = parsed;
+    } else if (arg.startsWith('--root=')) {
+      cliRootSelector = arg.slice('--root='.length).trim() || null;
+    } else if (arg === '--root' && i + 1 < cliArgs.length) {
+      cliRootSelector = cliArgs[i + 1].trim() || null;
+      i += 1;
     } else {
       positionalArgs.push(arg);
     }
   }
 
-  runScan(positionalArgs[0], { outputPath: positionalArgs[1], maxNodes: cliMaxNodes })
+  runScan(positionalArgs[0], {
+    outputPath: positionalArgs[1],
+    maxNodes: cliMaxNodes,
+    rootSelector: cliRootSelector
+  })
     .catch((err) => {
       console.error(err);
       process.exitCode = 1;

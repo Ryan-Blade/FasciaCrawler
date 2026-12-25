@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import louvain from 'graphology-communities-louvain';
-import { buildGraph, formatNodeLabel } from './buildGraph.js';
+import { buildGraph, DEFAULT_MIN_EDGE_WEIGHT, formatNodeLabel } from './buildGraph.js';
 
 const DEFAULT_INPUT = 'output/topology.json';
 const OUTPUT_PATH = 'output/clusters.json';
@@ -29,6 +29,7 @@ function round4(n) {
 function parseArgs(argv) {
   let inputPath = DEFAULT_INPUT;
   let resolution = 1;
+  let minEdgeWeight = DEFAULT_MIN_EDGE_WEIGHT;
 
   for (const arg of argv) {
     if (arg.startsWith('--resolution=')) {
@@ -37,12 +38,18 @@ function parseArgs(argv) {
         throw new Error(`Invalid --resolution value: ${arg}`);
       }
       resolution = parsed;
+    } else if (arg.startsWith('--min-weight=')) {
+      const parsed = Number(arg.split('=')[1]);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
+        throw new Error(`Invalid --min-weight value: ${arg}`);
+      }
+      minEdgeWeight = parsed;
     } else if (!arg.startsWith('--')) {
       inputPath = arg;
     }
   }
 
-  return { inputPath, resolution };
+  return { inputPath, resolution, minEdgeWeight };
 }
 
 function summarizeClusterRoots(members, nodeMap) {
@@ -113,6 +120,10 @@ function compactNodeForOutput(node, clusterId, isLarge) {
     out.text = isLarge && node.text.length > 120 ? `${node.text.slice(0, 117)}...` : node.text;
   }
 
+  if (Number.isInteger(node.repeatCount) && node.repeatCount > 1) {
+    out.repeatCount = node.repeatCount;
+  }
+
   if (node.platformRaw && typeof node.platformRaw === 'object') {
     const raw = {};
     if (node.platformRaw.tag) raw.tag = node.platformRaw.tag;
@@ -178,13 +189,17 @@ export async function runCluster(opts = {}) {
     Number.isFinite(Number(opts.resolution)) && Number(opts.resolution) > 0
       ? Number(opts.resolution)
       : 1;
+  const minEdgeWeight =
+    opts.minEdgeWeight !== undefined && Number.isFinite(Number(opts.minEdgeWeight)) && Number(opts.minEdgeWeight) >= 0
+      ? Number(opts.minEdgeWeight)
+      : DEFAULT_MIN_EDGE_WEIGHT;
   const inputPath = path.resolve(process.cwd(), rawInput);
   const outputPath = path.resolve(process.cwd(), rawOutput);
 
   const raw = await readFile(inputPath, 'utf8');
   const topology = JSON.parse(raw);
 
-  const { graph, nodes, excludedRootNodes, edges, stats } = buildGraph(topology);
+  const { graph, nodes, excludedRootNodes, edges, stats } = buildGraph(topology, { minEdgeWeight });
 
   const details = louvain.detailed(graph, {
     getEdgeWeight: 'weight',
@@ -286,11 +301,15 @@ export async function runCluster(opts = {}) {
         prunedPercent: stats.prunedPercent,
         maxTreeDistance: stats.maxTreeDistance,
         spatialCellSizePx: stats.spatialCellSizePx,
+        spatialTopKNeighbors: stats.spatialTopKNeighbors,
         spatialMaxChecksPerNode: stats.spatialMaxChecksPerNode,
         maxTokenFrequencyAbsolute: stats.maxTokenFrequencyAbsolute,
         maxTokenFrequencyRatio: stats.maxTokenFrequencyRatio,
         maxTokenNeighborsPerNode: stats.maxTokenNeighborsPerNode,
+        maxTokenCount: stats.maxTokenCount,
         maxWeakEdgesPerNode: stats.maxWeakEdgesPerNode,
+        minEdgeWeight: stats.minEdgeWeight,
+        filteredBelowMinWeight: stats.filteredBelowMinWeight,
         cappedWeakEdges: stats.cappedWeakEdges,
         ignoredTokens: stats.ignoredTokens.slice(0, 100)
       },
@@ -308,12 +327,13 @@ export async function runCluster(opts = {}) {
   const elapsedMs = Math.round(performance.now() - t0);
   const rssMB = Math.round((process.memoryUsage().rss / (1024 * 1024)) * 10) / 10;
   const ew = stats.effectiveWeights;
+  console.error(`[cluster] nodes=${outputNodes.length} edges=${clusteredEdges.length} modularity=${modularity} time=${elapsedMs}ms`);
   console.error(`Clustered ${path.relative(process.cwd(), inputPath) || inputPath} -> ${path.relative(process.cwd(), outputPath)} (${isLargeOutput ? 'compact' : 'pretty'} JSON, ${elapsedMs}ms, ${rssMB} MB RSS)`);
   console.error(
     `Effective weights: w1=${ew.w1}, w2=${ew.w2}, w3=${ew.w3}, w4=${ew.w4}, w5=${ew.w5}`
   );
   console.error(
-    `Pre-filter: ${stats.candidatePairs}/${stats.totalPossiblePairs} pairs (${stats.prunedPercent}% pruned) | Capped weak edges: ${stats.cappedWeakEdges} | Ignored common tokens (>40 or >5%): ${stats.ignoredTokens.length} | Edges: ${stats.edgeCount}`
+    `Pre-filter: ${stats.candidatePairs}/${stats.totalPossiblePairs} pairs (${stats.prunedPercent}% pruned) | Dropped (<${stats.minEdgeWeight}): ${stats.filteredBelowMinWeight} | Capped weak edges: ${stats.cappedWeakEdges} | Ignored common tokens (>${stats.maxTokenCount}): ${stats.ignoredTokens.length} | Edges: ${stats.edgeCount}`
   );
   if (stats.ignoredTokens.length > 0) {
     const preview = stats.ignoredTokens.slice(0, 20).join(', ');

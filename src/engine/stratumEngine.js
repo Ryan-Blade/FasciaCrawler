@@ -53,7 +53,8 @@ export async function scanAndCluster({
   target,
   pid,
   title,
-  maxNodes
+  maxNodes,
+  rootSelector
 } = {}) {
   const inferredKind =
     kind ||
@@ -94,7 +95,8 @@ export async function scanAndCluster({
     resolvedTarget = validated;
     const scanOut = await runScan(validated, {
       outputPath: TOPOLOGY_PATH,
-      maxNodes: Number.isInteger(Number(maxNodes)) && Number(maxNodes) > 0 ? Number(maxNodes) : null
+      maxNodes: Number.isInteger(Number(maxNodes)) && Number(maxNodes) > 0 ? Number(maxNodes) : null,
+      rootSelector: typeof rootSelector === 'string' && rootSelector.trim() ? rootSelector.trim() : null
     });
     scanLog = `Scanned ${resolvedTarget} (${scanOut.topology.nodes.length} nodes, ${scanOut.topology.edges.length} edges) in ${scanOut.scanMs}ms`;
   }

@@ -1278,8 +1278,15 @@ function buildDesktopLayers(clusterNodes, clusterNodeMap, allEdges, nodeMap) {
       role: node.role,
       controlType: cType,
       automationId: raw.automationId || '',
+      className: raw.className || '',
+      frameworkId: raw.frameworkId || '',
       label: node.label,
+      text: node.text || '',
       bounds: b,
+      isVisible: Boolean(node.isVisible),
+      isEnabled: raw.isEnabled !== false,
+      isOffscreen: Boolean(raw.isOffscreen),
+      patterns: Array.isArray(raw.patterns) ? raw.patterns : [],
       confidence: 'static'
     });
     const children = (node.childrenIds || [])
@@ -1324,15 +1331,21 @@ function buildDesktopLayers(clusterNodes, clusterNodeMap, allEdges, nodeMap) {
     });
   }
 
-  // 3. Behavior: UIA Interaction Patterns
+  // 3. Behavior: UIA Interaction Patterns (reference JSON descriptors, NOT browser JS)
   const behaviorItems = [];
-  const patternLines = [];
   const PATTERN_MAP = {
     Invoke: 'click',
     Toggle: 'toggle',
     Value: 'input',
     SelectionItem: 'select',
     ExpandCollapse: 'expand'
+  };
+  const PATTERN_PS_SNIPPET = {
+    Invoke: '$el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()',
+    Toggle: '$el.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()',
+    Value: '$el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue("...")',
+    SelectionItem: '$el.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()',
+    ExpandCollapse: '$el.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()'
   };
 
   for (const node of clusterNodes) {
@@ -1341,20 +1354,33 @@ function buildDesktopLayers(clusterNodes, clusterNodeMap, allEdges, nodeMap) {
     const mappedEvents = Array.isArray(node.signals?.events) ? node.signals.events : [];
     if (patterns.length === 0 && mappedEvents.length === 0) continue;
 
-    const desc = patterns
-      .map((p) => (PATTERN_MAP[p] ? `${p} -> ${PATTERN_MAP[p]}` : p))
-      .join(', ');
-    const codeLine = `// ${node.label} (${raw.controlType || node.role})\ncontrol("${raw.automationId || node.id}").patterns([${desc || mappedEvents.map((e) => e.type).join(', ')}]);`;
-    patternLines.push(codeLine);
+    const psReferences = patterns
+      .map((p) => PATTERN_PS_SNIPPET[p])
+      .filter(Boolean);
+    const descriptor = {
+      nodeId: node.id,
+      label: node.label,
+      controlType: raw.controlType || node.role,
+      automationId: raw.automationId || '',
+      patterns,
+      mappedEvents: patterns.map((p) => PATTERN_MAP[p]).filter(Boolean),
+      ...(psReferences.length > 0 ? { psReference: psReferences } : {})
+    };
     behaviorItems.push({
       eventType: mappedEvents[0]?.type || null,
       handlerName: patterns.join('+') || 'uia-control',
       matchedBy: patterns,
       sourceLabel: raw.processName || 'desktop-uia',
-      code: codeLine,
+      descriptor,
       confidence: 'static'
     });
   }
+
+  const descriptorPayload = {
+    descriptorType: 'uia-automation-descriptor',
+    note: 'Reference descriptors for Windows UI Automation (not executable browser JS).',
+    controls: behaviorItems.map((i) => i.descriptor)
+  };
 
   // 4. Data: Value / State Bindings
   const DATA_PATTERNS = new Set(['Value', 'Toggle', 'SelectionItem', 'RangeValue']);
@@ -1403,7 +1429,8 @@ function buildDesktopLayers(clusterNodes, clusterNodeMap, allEdges, nodeMap) {
     behavior: {
       handlerCount: behaviorItems.length,
       eventBindingEdgeCount: eventEdges.length,
-      js: patternLines.join('\n\n') || '// No interactive UIA patterns detected in this cluster.',
+      format: 'uia-descriptor',
+      js: JSON.stringify(descriptorPayload, null, 2),
       items: behaviorItems,
       confidence: 'static'
     },

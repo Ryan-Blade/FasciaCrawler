@@ -1,3 +1,5 @@
+import { buildDesktopSimulatorHtml } from './desktopSimulator.js';
+
 function slugifyClient(value) {
   return String(value || '')
     .toLowerCase()
@@ -144,7 +146,118 @@ export function createSandboxManager({
     activeSandboxSlug = null;
   }
 
+  async function openDesktopBlueprintModal(item) {
+    unmountSandboxModal();
+    const slug = item.slug;
+    activeSandboxSlug = slug;
+    const title = item.displayName || item.tagName || slug;
+    const paths = item.paths || {
+      simulator: `/vault/${slug}/simulator.html`,
+      uiaManifest: `/vault/${slug}/uia-manifest.json`,
+      uiaScript: `/vault/${slug}/uia-patterns.ps1`
+    };
+
+    const backdrop = document.createElement('div');
+    backdrop.className = 'sandbox-backdrop';
+    backdrop.innerHTML = `
+      <div class="sandbox-modal" role="dialog" aria-modal="true" aria-label="Desktop Blueprint preview for ${escapeHtml(title)}">
+        <div class="sandbox-header">
+          <div class="sandbox-title-group">
+            <span class="sandbox-title">${escapeHtml(title)}</span>
+            <span class="badge static">desktop blueprint</span>
+            ${item.nodeCount !== null && item.nodeCount !== undefined ? `<span class="badge">${item.nodeCount} controls</span>` : ''}
+            ${item.sourceUrl ? `<span class="badge" title="${escapeHtml(item.sourceUrl)}">${escapeHtml(String(item.sourceUrl).slice(0, 42))}</span>` : ''}
+          </div>
+          <div class="sandbox-actions">
+            <button type="button" class="btn" data-action="close-modal">Close &times;</button>
+          </div>
+        </div>
+        <div class="sandbox-tabs">
+          <button type="button" class="sandbox-tab active" data-bp-tab="simulator">Interactive Simulator</button>
+          <button type="button" class="sandbox-tab" data-bp-tab="manifest">UIA Manifest (JSON)</button>
+          <button type="button" class="sandbox-tab" data-bp-tab="script">UIA Pattern Script (.ps1)</button>
+          <button type="button" class="sandbox-tab" data-bp-tab="html">Simulator HTML</button>
+        </div>
+        <div class="sandbox-body" id="sandbox-body"></div>
+      </div>
+    `;
+
+    document.body.appendChild(backdrop);
+    sandboxModalEl = backdrop;
+    const bodyEl = backdrop.querySelector('#sandbox-body');
+    const cache = {};
+
+    async function loadFile(key, url) {
+      if (cache[key] !== undefined) return cache[key];
+      const text = await api.fetchTextNoStore(url);
+      cache[key] = text;
+      return text;
+    }
+
+    async function renderTab(tab) {
+      backdrop.querySelectorAll('[data-bp-tab]').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.bpTab === tab);
+      });
+
+      if (tab === 'simulator') {
+        bodyEl.innerHTML = `<div class="sandbox-code-wrap"><div class="empty-hint">Loading interactive simulator…</div></div>`;
+        try {
+          const html = await loadFile('sim', paths.simulator);
+          if (!sandboxModalEl) return;
+          const iframe = document.createElement('iframe');
+          iframe.className = 'sandbox-iframe';
+          iframe.setAttribute('sandbox', 'allow-scripts');
+          iframe.setAttribute('title', `Desktop UIA simulator for ${title}`);
+          iframe.srcdoc = html;
+          bodyEl.innerHTML = '';
+          bodyEl.appendChild(iframe);
+        } catch (err) {
+          bodyEl.innerHTML = `<div class="sandbox-code-wrap"><div class="wb-error">${escapeHtml(err.message)}</div></div>`;
+        }
+        return;
+      }
+
+      const map = {
+        manifest: { key: 'manifest', url: paths.uiaManifest, label: 'uia-manifest.json' },
+        script: { key: 'script', url: paths.uiaScript, label: 'uia-patterns.ps1' },
+        html: { key: 'sim', url: paths.simulator, label: 'simulator.html' }
+      };
+      const entry = map[tab];
+      bodyEl.innerHTML = `<div class="sandbox-code-wrap"><div class="empty-hint">Loading ${escapeHtml(entry.label)}…</div></div>`;
+      try {
+        const text = await loadFile(entry.key, entry.url);
+        if (!sandboxModalEl) return;
+        bodyEl.innerHTML = `
+          <div class="sandbox-code-wrap">
+            <div class="section-header">
+              <span class="section-title">${escapeHtml(entry.label)}</span>
+              <button type="button" class="btn" id="bp-copy-btn">Copy</button>
+            </div>
+            <pre class="sandbox-code">${escapeHtml(text)}</pre>
+          </div>
+        `;
+        bodyEl.querySelector('#bp-copy-btn').addEventListener('click', () => {
+          copyText(text, `${entry.label} copied`);
+        });
+      } catch (err) {
+        bodyEl.innerHTML = `<div class="sandbox-code-wrap"><div class="wb-error">${escapeHtml(err.message)}</div></div>`;
+      }
+    }
+
+    backdrop.querySelector('[data-action="close-modal"]').addEventListener('click', unmountSandboxModal);
+    backdrop.addEventListener('click', (evt) => {
+      if (evt.target === backdrop) unmountSandboxModal();
+    });
+    backdrop.querySelectorAll('[data-bp-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => renderTab(btn.dataset.bpTab));
+    });
+    renderTab('simulator');
+  }
+
   async function openSandboxModal(item) {
+    if (item?.targetKind === 'desktop' || item?.extractorMode === 'desktop-blueprint') {
+      return openDesktopBlueprintModal(item);
+    }
     unmountSandboxModal();
     const slug = item.slug;
     activeSandboxSlug = slug;
@@ -427,19 +540,23 @@ export function createSandboxManager({
       const row = document.createElement('button');
       row.type = 'button';
       row.className = 'vault-item';
+      const isDesktop = item.targetKind === 'desktop' || item.extractorMode === 'desktop-blueprint';
       const tagName = item.tagName || `stratum-${item.slug}`;
+      const displayLabel = isDesktop
+        ? item.displayName || tagName
+        : `<${tagName}>`;
       const dateText = item.createdAt ? new Date(item.createdAt).toLocaleString() : '';
       const vText = item.verification
         ? ` · ${item.verification.passedSteps}/${item.verification.totalSteps} matched`
         : '';
       const metaLeft =
         item.clusterId !== null && item.clusterId !== undefined
-          ? `C${escapeHtml(item.clusterId)} · ${item.nodeCount ?? 0} nodes`
+          ? `C${escapeHtml(item.clusterId)} · ${item.nodeCount ?? 0} ${isDesktop ? 'controls' : 'nodes'}`
           : `${escapeHtml(item.extractorMode || 'behavioral')}${vText}`;
       row.innerHTML = `
         <div class="vault-item-top">
-          <span>&lt;${escapeHtml(tagName)}&gt;</span>
-          <span class="badge ${escapeHtml(item.confidence || 'static')}">${escapeHtml(item.confidence || 'static')}</span>
+          <span>${escapeHtml(displayLabel)}</span>
+          <span class="badge ${escapeHtml(isDesktop ? 'static' : item.confidence || 'static')}">${escapeHtml(isDesktop ? 'desktop' : item.confidence || 'static')}</span>
         </div>
         <div class="vault-item-meta">${metaLeft} · ${escapeHtml(dateText)}</div>
       `;
@@ -497,7 +614,11 @@ export function createSandboxManager({
       });
       await refreshVault();
       openSandboxModal({ ...payload.manifest, paths: payload.paths });
-      showToast(`Extracted <${payload.manifest.tagName}> (${payload.modeUsed})`);
+      const label =
+        payload.manifest.targetKind === 'desktop'
+          ? payload.manifest.displayName || payload.manifest.tagName
+          : `<${payload.manifest.tagName}>`;
+      showToast(`Extracted ${label} (${payload.modeUsed})`);
     } catch (err) {
       showToast(`Extract failed: ${err.message}`, 4800);
       console.error('Extraction failed:', err);
@@ -545,9 +666,30 @@ export function createSandboxManager({
   }
 
   function buildWorkbenchSrcDoc() {
+    const meta = workbenchData?.meta || {};
+    if (meta.targetKind === 'desktop') {
+      const structItems =
+        workbenchData?.layers?.structure?.items || workbenchData?.structure?.items || [];
+      return buildDesktopSimulatorHtml({
+        clusterTag: meta.clusterTag || `C${workbenchClusterId}`,
+        clusterName: meta.clusterName || `Cluster ${workbenchClusterId}`,
+        source: meta.source || '',
+        nodes: structItems,
+        propertiesText: workbenchDraft.style || '',
+        dataText: workbenchDraft.data || '',
+        theme: 'dark'
+      });
+    }
+
     const html = workbenchDraft.structure || '';
     const css = workbenchDraft.style || '';
-    const js = (workbenchDraft.behavior || '').replace(/<\/script>/gi, '<\\/script>');
+    const rawJs = (workbenchDraft.behavior || '').replace(/<\/script>/gi, '<\\/script>');
+    const encodedJs = JSON.stringify(rawJs)
+      .replace(/</g, '\\u003c')
+      .replace(/>/g, '\\u003e')
+      .replace(/\u2028/g, '\\u2028')
+      .replace(/\u2029/g, '\\u2029');
+
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -561,22 +703,142 @@ export function createSandboxManager({
       background: #f8fafc;
       color: #0f172a;
     }
+    .stratum-guard-bar {
+      position: fixed;
+      left: 10px;
+      right: 10px;
+      bottom: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      z-index: 2147483647;
+      pointer-events: none;
+    }
+    .stratum-guard-badge {
+      pointer-events: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      max-width: 100%;
+      padding: 5px 10px;
+      border-radius: 7px;
+      border: 1px solid rgba(217, 119, 6, 0.55);
+      background: rgba(254, 243, 199, 0.96);
+      color: #92400e;
+      font: 11px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      box-shadow: 0 4px 12px rgba(15, 23, 42, 0.14);
+    }
     ${css}
   </style>
 </head>
 <body>
 ${html}
+<div class="stratum-guard-bar" id="stratum-guard-bar" aria-live="polite"></div>
 <script>
-try {
 (function () {
-${js}
+  const seenNotices = new Set();
+  const bar = document.getElementById('stratum-guard-bar');
+
+  function showIsolatedNotice(message, tag) {
+    const key = (tag || '') + ':' + message;
+    if (seenNotices.has(key) || !bar) return;
+    seenNotices.add(key);
+    if (seenNotices.size > 4) return;
+    const badge = document.createElement('div');
+    badge.className = 'stratum-guard-badge';
+    badge.textContent = (tag ? tag + ': ' : '') + message;
+    bar.appendChild(badge);
+  }
+
+  function formatIsolatedError(err) {
+    const msg = String((err && err.message) || err || 'Unknown issue');
+    const refMatch = msg.match(/^([A-Za-z_$][\\w$]*) is not defined/);
+    if (refMatch) {
+      return {
+        tag: 'Isolated External Reference',
+        text: 'External reference stubbed: ' + refMatch[1] + ' (outside cluster)'
+      };
+    }
+    if (/Cannot read propert(y|ies) of (null|undefined)/i.test(msg)) {
+      return {
+        tag: 'Isolated External Reference',
+        text: 'Skipped missing sibling-cluster DOM element (' + msg + ')'
+      };
+    }
+    if (/SecurityError|localStorage|sessionStorage/i.test(msg)) {
+      return {
+        tag: 'Isolated Storage',
+        text: 'Storage access shimmed inside sandbox'
+      };
+    }
+    return {
+      tag: 'Isolated External Reference',
+      text: msg
+    };
+  }
+
+  // Safe in-memory storage shim because sandbox="allow-scripts" has an opaque origin
+  function makeMemoryStorage() {
+    const store = Object.create(null);
+    return {
+      getItem: (k) => (k in store ? store[k] : null),
+      setItem: (k, v) => { store[k] = String(v); },
+      removeItem: (k) => { delete store[k]; },
+      clear: () => { for (const k of Object.keys(store)) delete store[k]; },
+      key: (i) => Object.keys(store)[i] ?? null,
+      get length() { return Object.keys(store).length; }
+    };
+  }
+  try { void window.localStorage; } catch {
+    try { Object.defineProperty(window, 'localStorage', { value: makeMemoryStorage() }); } catch {}
+  }
+  try { void window.sessionStorage; } catch {
+    try { Object.defineProperty(window, 'sessionStorage', { value: makeMemoryStorage() }); } catch {}
+  }
+
+  // Stub common external analytics / global namespaces in isolated preview
+  const noop = function () {};
+  if (typeof window.dataLayer === 'undefined') window.dataLayer = [];
+  if (typeof window.gtag === 'undefined') window.gtag = noop;
+  if (typeof window.ga === 'undefined') window.ga = noop;
+  if (typeof window.fbq === 'undefined') window.fbq = noop;
+  if (typeof window.analytics === 'undefined') window.analytics = { track: noop, page: noop, identify: noop };
+  if (typeof window.mixpanel === 'undefined') window.mixpanel = { track: noop, identify: noop };
+  if (typeof window.Sentry === 'undefined') window.Sentry = { captureException: noop, captureMessage: noop };
+
+  window.addEventListener('error', function (evt) {
+    evt.preventDefault();
+    const info = formatIsolatedError(evt.error || evt.message);
+    showIsolatedNotice(info.text, info.tag);
+  });
+  window.addEventListener('unhandledrejection', function (evt) {
+    evt.preventDefault();
+    const info = formatIsolatedError(evt.reason);
+    showIsolatedNotice(info.text, info.tag);
+  });
+
+  const clusterCode = ${encodedJs};
+  if (!clusterCode || !clusterCode.trim()) return;
+
+  // Validate syntax cleanly before executing so broken slices never crash the iframe
+  let compiledFn;
+  try {
+    compiledFn = new Function(clusterCode);
+  } catch (syntaxErr) {
+    showIsolatedNotice(
+      'Script slice could not be parsed cleanly (' + (syntaxErr.message || syntaxErr) + ')',
+      'Isolated Preview Notice'
+    );
+    return;
+  }
+
+  try {
+    compiledFn();
+  } catch (err) {
+    const info = formatIsolatedError(err);
+    showIsolatedNotice(info.text, info.tag);
+  }
 })();
-} catch (err) {
-  const pre = document.createElement('pre');
-  pre.style.cssText = 'margin-top:12px;padding:8px;background:#fef2f2;color:#991b1b;border:1px solid #ef4444;border-radius:6px;font-size:12px;white-space:pre-wrap;';
-  pre.textContent = 'Sandbox runtime error: ' + (err && err.message ? err.message : err);
-  document.body.appendChild(pre);
-}
 <\/script>
 </body>
 </html>`;

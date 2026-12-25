@@ -121,8 +121,13 @@ const sandbox = createSandboxManager({
   onExtractStateChange: (busy) => {
     const btn = document.getElementById('btn-extract-cluster');
     if (btn) {
+      const isDesktop = graphData?.meta?.targetKind === 'desktop';
       btn.disabled = busy || graphEngine.getState().activeClusterId === null;
-      btn.innerHTML = busy ? '<span class="spinner"></span> Extracting…' : 'Extract &amp; Sandbox';
+      btn.innerHTML = busy
+        ? '<span class="spinner"></span> Exporting…'
+        : isDesktop
+          ? 'Export Desktop Blueprint'
+          : 'Extract &amp; Sandbox';
     }
   },
   onDrawerToggle: () => {
@@ -357,7 +362,15 @@ function renderExtractPanel() {
   const summaryEl = document.getElementById('extract-summary');
   const extractBtn = document.getElementById('btn-extract-cluster');
   const dissectBtn = document.getElementById('btn-dissect-component');
+  const helperNote = document.getElementById('extract-helper-note');
   const mode = sandbox.getExtractMode();
+  const isDesktop = graphData?.meta?.targetKind === 'desktop';
+
+  if (helperNote) {
+    helperNote.innerHTML = isDesktop
+      ? '<strong>Extract &amp; Sandbox</strong> exports a Desktop Component Blueprint (<code>simulator.html</code>, <code>uia-manifest.json</code>, <code>uia-patterns.ps1</code>) into <code>vault/</code>. <strong>Open Workbench</strong> opens the 4 UIA layers and interactive simulator.'
+      : '<strong>Extract &amp; Sandbox</strong> bundles a portable Shadow DOM custom element into <code>vault/</code>. <strong>Open Workbench</strong> slices all 4 editable vertical layers and tracks shadow-link blast radius.';
+  }
 
   document.querySelectorAll('[data-extract-tab-mode]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.extractTabMode === mode);
@@ -373,7 +386,9 @@ function renderExtractPanel() {
   if (!activeCluster) {
     summaryEl.innerHTML = `
       <p class="empty-hint">
-        Select a cluster pill tab (<code>C0</code>, <code>C1</code>, …) above to dissect its 4 vertical layers or extract it to the Vault.
+        Select a cluster pill tab (<code>C0</code>, <code>C1</code>, …) above to ${
+          isDesktop ? 'inspect its UIA layers or export a Desktop Component Blueprint' : 'dissect its 4 vertical layers or extract it to the Vault'
+        }.
       </p>
     `;
     if (extractBtn) extractBtn.disabled = true;
@@ -389,7 +404,7 @@ function renderExtractPanel() {
     </div>
     <dl class="kv-list" style="margin-top:4px">
       <dt>root</dt><dd>${escapeHtml(activeCluster.name || `C${activeCluster.id}`)}</dd>
-      <dt>nodes</dt><dd>${escapeHtml(activeCluster.nodeCount ?? 0)}</dd>
+      <dt>${isDesktop ? 'controls' : 'nodes'}</dt><dd>${escapeHtml(activeCluster.nodeCount ?? 0)}</dd>
       <dt>modularity</dt><dd>${escapeHtml(activeCluster.modularity ?? '—')}</dd>
     </dl>
   `;
@@ -397,7 +412,9 @@ function renderExtractPanel() {
     extractBtn.disabled = sandbox.isExtracting();
     extractBtn.innerHTML = sandbox.isExtracting()
       ? '<span class="spinner"></span> Extracting…'
-      : 'Extract &amp; Sandbox';
+      : isDesktop
+        ? 'Export Desktop Blueprint'
+        : 'Extract &amp; Sandbox';
   }
   if (dissectBtn) dissectBtn.disabled = false;
 }

@@ -12,6 +12,7 @@ import {
   scanAndCluster
 } from './engine/stratumEngine.js';
 import { extractCluster } from './extractor/staticExtractor.js';
+import { exportDesktopBlueprint } from './extractor/desktopBlueprintExporter.js';
 import { classifyScripts } from './extractor/classify.js';
 import { probeFeature } from './extractor/behavioralProbe.js';
 import { replicateFromTrace } from './extractor/behavioralReplicator.js';
@@ -292,7 +293,15 @@ function readJsonBody(req, maxBytes = 1024 * 1024) {
   });
 }
 
-function buildVaultPaths(slug, hasTrace = false) {
+function buildVaultPaths(slug, hasTrace = false, manifest = null) {
+  if (manifest?.targetKind === 'desktop' || manifest?.extractorMode === 'desktop-blueprint') {
+    return {
+      vaultDir: `vault/${slug}`,
+      simulator: `/vault/${slug}/${(manifest.files?.simulator || 'simulator.html').replace(/^\/+/, '')}`,
+      uiaManifest: `/vault/${slug}/${(manifest.files?.uiaManifest || 'uia-manifest.json').replace(/^\/+/, '')}`,
+      uiaScript: `/vault/${slug}/${(manifest.files?.uiaScript || 'uia-patterns.ps1').replace(/^\/+/, '')}`
+    };
+  }
   return {
     vaultDir: `vault/${slug}`,
     markup: `/vault/${slug}/source/markup.html`,
@@ -320,7 +329,7 @@ async function listVaultItems() {
       const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
       const slug = manifest.slug || entry.name;
       let hasTrace = Boolean(manifest.files?.trace);
-      if (!hasTrace) {
+      if (!hasTrace && manifest.targetKind !== 'desktop') {
         try {
           await stat(path.join(VAULT_DIR, entry.name, 'trace.json'));
           hasTrace = true;
@@ -330,7 +339,7 @@ async function listVaultItems() {
       }
       items.push({
         ...manifest,
-        paths: buildVaultPaths(slug, hasTrace)
+        paths: buildVaultPaths(slug, hasTrace, manifest)
       });
     } catch {
       // Skip incomplete or invalid vault directories
@@ -554,6 +563,41 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
+      // Branch immediately for desktop UIA targets -> Desktop Component Blueprint export
+      if (hasClusterId) {
+        try {
+          const clustersJson = JSON.parse(
+            await readFile(path.join(ROOT, 'output', 'clusters.json'), 'utf8')
+          );
+          if (clustersJson.meta?.targetKind === 'desktop') {
+            const exported = await exportDesktopBlueprint({
+              clusterId: Number(body.clusterId),
+              slug: body.slug ? String(body.slug) : undefined,
+              clustersPath: path.join(ROOT, 'output', 'clusters.json'),
+              vaultDir: VAULT_DIR
+            });
+            sendJson(res, 200, {
+              manifest: exported.manifest,
+              paths: buildVaultPaths(exported.manifest.slug, false, exported.manifest),
+              modeUsed: 'desktop-blueprint',
+              classification: {
+                mode: 'desktop-blueprint',
+                reasons: ['Windows UI Automation target exported as Desktop Component Blueprint']
+              }
+            });
+            return;
+          }
+        } catch (err) {
+          if (err.code !== 'ENOENT') {
+            sendJson(res, 500, {
+              error: `[desktop-blueprint] ${err.message}`,
+              step: 'extract'
+            });
+            return;
+          }
+        }
+      }
+
       const target = await resolveExtractionTarget({
         clusterId: hasClusterId ? Number(body.clusterId) : undefined,
         slug: body.slug ? String(body.slug) : undefined,
@@ -624,7 +668,7 @@ const server = http.createServer(async (req, res) => {
       const hasTrace = modeUsed === 'behavioral' || Boolean(result.manifest.files?.trace);
       sendJson(res, 200, {
         manifest: result.manifest,
-        paths: buildVaultPaths(slug, hasTrace),
+        paths: buildVaultPaths(slug, hasTrace, result.manifest),
         modeUsed,
         classification
       });

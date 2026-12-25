@@ -1,17 +1,16 @@
-import { execFile } from 'node:child_process';
 import { createReadStream } from 'node:fs';
 import { readdir, readFile, rm, stat } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright';
+import { closeBrowser, withPage } from './browser/pool.js';
 import {
   getBlastRadius,
   inspectCluster,
   listDesktopApps,
   scanAndCluster
 } from './engine/stratumEngine.js';
-import { extractCluster } from './extractor/staticExtractor.js';
+import { runStaticExtract } from './extractor/staticExtractor.js';
 import { exportDesktopBlueprint } from './extractor/desktopBlueprintExporter.js';
 import { classifyScripts } from './extractor/classify.js';
 import { probeFeature } from './extractor/behavioralProbe.js';
@@ -25,7 +24,6 @@ const ROOT = path.resolve(__dirname, '..');
 const VAULT_DIR = path.join(ROOT, 'vault');
 const PORT = Number(process.env.PORT || 3234);
 const VALID_EXTRACT_MODES = new Set(['auto', 'static', 'behavioral']);
-const CHROMIUM_ARGS = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
 let isScanning = false;
 const MAX_EXTERNAL_SCRIPT_BYTES = 250 * 1024;
 const SKIP_SCRIPT_URL_RE = /(google-analytics|googletagmanager|gtag|analytics|doubleclick|facebook\.net|connect\.facebook|hotjar|segment\.io|clarity\.ms|sentry|mixpanel|amplitude|intercom|adsbygoogle|telemetry|beacon)/i;
@@ -171,72 +169,67 @@ async function collectScriptsForClassify(targetSource) {
   const seen = new Set();
   const pending = [];
 
-  let browser = null;
-  try {
-    browser = await chromium.launch({ headless: true, args: CHROMIUM_ARGS });
-    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, ignoreHTTPSErrors: true });
-    const page = await context.newPage();
-    await page.route('**/*', (route) => {
-      const rType = route.request().resourceType();
-      const url = route.request().url();
-      if (rType === 'media' || rType === 'websocket' || SKIP_SCRIPT_URL_RE.test(url)) {
-        return route.abort('blockedbyclient');
-      }
-      return route.continue();
-    });
-    page.on('response', (response) => {
-      const url = response.url();
-      if (seen.has(url) || SKIP_SCRIPT_URL_RE.test(url)) return;
-      try {
-        if (new URL(url).origin !== origin) return;
-      } catch {
-        return;
-      }
-      if (response.status() < 200 || response.status() >= 300) return;
-      const ct = (response.headers()['content-type'] || '').toLowerCase();
-      if (!ct.includes('javascript') && !ct.includes('ecmascript') && response.request()?.resourceType?.() !== 'script') {
-        return;
-      }
-      const cl = Number(response.headers()['content-length'] || 0);
-      if (cl > MAX_EXTERNAL_SCRIPT_BYTES) return;
-      seen.add(url);
-      pending.push(
-        (async () => {
-          try {
-            const text = await response.text();
-            if (Buffer.byteLength(text, 'utf8') <= MAX_EXTERNAL_SCRIPT_BYTES) {
-              externalScripts.push({ code: text, label: url });
+  return withPage(
+    async (page) => {
+      page.on('response', (response) => {
+        const url = response.url();
+        if (seen.has(url) || SKIP_SCRIPT_URL_RE.test(url)) return;
+        try {
+          if (new URL(url).origin !== origin) return;
+        } catch {
+          return;
+        }
+        if (response.status() < 200 || response.status() >= 300) return;
+        const ct = (response.headers()['content-type'] || '').toLowerCase();
+        if (!ct.includes('javascript') && !ct.includes('ecmascript') && response.request()?.resourceType?.() !== 'script') {
+          return;
+        }
+        const cl = Number(response.headers()['content-length'] || 0);
+        if (cl > MAX_EXTERNAL_SCRIPT_BYTES) return;
+        seen.add(url);
+        pending.push(
+          (async () => {
+            try {
+              const text = await response.text();
+              if (Buffer.byteLength(text, 'utf8') <= MAX_EXTERNAL_SCRIPT_BYTES) {
+                externalScripts.push({ code: text, label: url });
+              }
+            } catch {
+              // ignore unreadable response
             }
-          } catch {
-            // ignore unreadable response
-          }
-        })()
+          })()
+        );
+      });
+
+      await page.goto(targetSource, { waitUntil: 'domcontentloaded', timeout: 25000 });
+      await page.waitForTimeout(800);
+      if (pending.length > 0) {
+        await Promise.race([
+          Promise.allSettled(pending),
+          new Promise((resolve) => setTimeout(resolve, 3000))
+        ]);
+      }
+
+      const inlineScripts = await page.evaluate(() =>
+        Array.from(document.querySelectorAll('script'))
+          .filter((s) => {
+            if (s.hasAttribute('src')) return false;
+            const t = (s.getAttribute('type') || '').trim().toLowerCase();
+            return t === '' || t === 'text/javascript' || t === 'application/javascript' || t === 'module';
+          })
+          .map((s, idx) => ({ code: s.textContent || '', label: `inline script #${idx + 1}` }))
       );
-    });
 
-    await page.goto(targetSource, { waitUntil: 'domcontentloaded', timeout: 25000 });
-    await page.waitForTimeout(800);
-    if (pending.length > 0) {
-      await Promise.race([
-        Promise.allSettled(pending),
-        new Promise((resolve) => setTimeout(resolve, 3000))
-      ]);
+      return [...inlineScripts, ...externalScripts];
+    },
+    {
+      viewport: { width: 1280, height: 900 },
+      ignoreHTTPSErrors: true,
+      blockHeavyResources: true,
+      extraBlockedTypes: ['websocket'],
+      blockUrlRe: SKIP_SCRIPT_URL_RE
     }
-
-    const inlineScripts = await page.evaluate(() =>
-      Array.from(document.querySelectorAll('script'))
-        .filter((s) => {
-          if (s.hasAttribute('src')) return false;
-          const t = (s.getAttribute('type') || '').trim().toLowerCase();
-          return t === '' || t === 'text/javascript' || t === 'application/javascript' || t === 'module';
-        })
-        .map((s, idx) => ({ code: s.textContent || '', label: `inline script #${idx + 1}` }))
-    );
-
-    return [...inlineScripts, ...externalScripts];
-  } finally {
-    if (browser) await browser.close().catch(() => {});
-  }
+  );
 }
 
 const MIME_TYPES = {
@@ -484,6 +477,8 @@ const server = http.createServer(async (req, res) => {
       }
 
       isScanning = true;
+      const reqLabel = `[perf] /api/scan ${body.kind || 'web'} ${body.target || body.pid || ''}`;
+      console.time(reqLabel);
       try {
         const result = await scanAndCluster({
           kind: body.kind,
@@ -503,6 +498,7 @@ const server = http.createServer(async (req, res) => {
           stderr
         });
       } finally {
+        console.timeEnd(reqLabel);
         isScanning = false;
       }
       return;
@@ -529,8 +525,10 @@ const server = http.createServer(async (req, res) => {
           return;
         }
         try {
+          const t0 = performance.now();
           const result = await inspectCluster(numericId);
-          sendJson(res, 200, result);
+          const extractMs = Math.round(performance.now() - t0);
+          sendJson(res, 200, { ...result, extractMs });
         } catch (err) {
           if (err.code === 'CLUSTER_NOT_FOUND') {
             sendJson(res, 404, { error: err.message });
@@ -570,16 +568,20 @@ const server = http.createServer(async (req, res) => {
             await readFile(path.join(ROOT, 'output', 'clusters.json'), 'utf8')
           );
           if (clustersJson.meta?.targetKind === 'desktop') {
+            const t0 = performance.now();
             const exported = await exportDesktopBlueprint({
               clusterId: Number(body.clusterId),
               slug: body.slug ? String(body.slug) : undefined,
               clustersPath: path.join(ROOT, 'output', 'clusters.json'),
               vaultDir: VAULT_DIR
             });
+            const extractMs = Math.round(performance.now() - t0);
+            console.error(`[perf] /api/extract (desktop-blueprint) extractMs=${extractMs}`);
             sendJson(res, 200, {
               manifest: exported.manifest,
               paths: buildVaultPaths(exported.manifest.slug, false, exported.manifest),
               modeUsed: 'desktop-blueprint',
+              extractMs,
               classification: {
                 mode: 'desktop-blueprint',
                 reasons: ['Windows UI Automation target exported as Desktop Component Blueprint']
@@ -629,6 +631,9 @@ const server = http.createServer(async (req, res) => {
       }
 
       let result;
+      const extractStart = performance.now();
+      const extractLabel = `[perf] /api/extract (${modeUsed}) cluster=${body.clusterId ?? target.rootSelector}`;
+      console.time(extractLabel);
       try {
         if (modeUsed === 'behavioral') {
           if (!target.source || !target.rootSelector) {
@@ -646,7 +651,7 @@ const server = http.createServer(async (req, res) => {
             sendJson(res, 400, { error: 'Static extraction requires a numeric clusterId.' });
             return;
           }
-          result = await extractCluster({
+          result = await runStaticExtract({
             clusterId: Number(body.clusterId),
             slug: target.slug || undefined,
             source: target.source || undefined,
@@ -662,14 +667,18 @@ const server = http.createServer(async (req, res) => {
           stderr: err.stderr ? String(err.stderr).trim() : ''
         });
         return;
+      } finally {
+        console.timeEnd(extractLabel);
       }
 
+      const extractMs = result.extractMs ?? Math.round(performance.now() - extractStart);
       const slug = result.manifest.slug;
       const hasTrace = modeUsed === 'behavioral' || Boolean(result.manifest.files?.trace);
       sendJson(res, 200, {
         manifest: result.manifest,
         paths: buildVaultPaths(slug, hasTrace, result.manifest),
         modeUsed,
+        extractMs,
         classification
       });
       return;
@@ -830,3 +839,22 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log(`  Diff:      POST http://localhost:${PORT}/api/diff`);
   console.log(`  Reconcile: POST http://localhost:${PORT}/api/reconcile`);
 });
+
+let shuttingDown = false;
+async function gracefulShutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.error(`[server] Received ${signal}; closing shared browser pool and HTTP server...`);
+  try {
+    await closeBrowser();
+  } catch (err) {
+    console.error(`[server] Error closing browser pool: ${err.message}`);
+  }
+  server.close(() => {
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(0), 2500).unref();
+}
+
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));

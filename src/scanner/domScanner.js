@@ -3,7 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as acorn from 'acorn';
 import * as walk from 'acorn-walk';
-import { chromium } from 'playwright';
+import { withPage, closeBrowser } from '../browser/pool.js';
 
 const VIEWPORT = { width: 1280, height: 900 };
 const DEFAULT_INPUT = 'fixtures/sample.html';
@@ -13,10 +13,9 @@ const LEAF_NOISE_DOC_THRESHOLD = 2000;
 const MAX_EXTERNAL_SCRIPT_BYTES = 250 * 1024;
 const REMOTE_GOTO_TIMEOUT_MS = 25000;
 const REMOTE_SETTLE_WAIT_MS = 800;
-const CHROMIUM_ARGS = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
-const BLOCKED_RESOURCE_TYPES = new Set(['media', 'websocket']);
 const VIDEO_URL_RE = /\.(mp4|webm|m3u8|mov|avi|ogg|mkv)(\?|$)/i;
 const SKIP_SCRIPT_URL_RE = /(google-analytics|googletagmanager|gtag|analytics|doubleclick|facebook\.net|connect\.facebook|hotjar|segment\.io|clarity\.ms|sentry|mixpanel|amplitude|intercom|adsbygoogle|telemetry|beacon)/i;
+const COMBINED_BLOCK_URL_RE = new RegExp(`${VIDEO_URL_RE.source}|${SKIP_SCRIPT_URL_RE.source}`, 'i');
 
 // Starting weights from docs/STRATUM.md
 const EDGE_WEIGHTS = {
@@ -888,7 +887,8 @@ function isJavaScriptResponse(response) {
   }
 }
 
-async function scanDom(inputArg, outputArg, maxNodesOverride = null) {
+async function scanDom(inputArg, outputArg, maxNodesOverride = null, options = {}) {
+  const t0 = performance.now();
   const isRemoteUrl = isHttpUrl(inputArg);
   const outputPath = resolveOutputPath(outputArg);
   const envCap = Number(process.env.STRATUM_MAX_NODES);
@@ -898,6 +898,8 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null) {
       : Number.isInteger(envCap) && envCap > 0
         ? envCap
         : DEFAULT_MAX_NODES;
+  const blockHeavyResources =
+    options.blockHeavyResources !== undefined ? Boolean(options.blockHeavyResources) : isRemoteUrl;
 
   let targetUrl;
   let sourceLabel;
@@ -919,27 +921,8 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null) {
   const pendingExternalReads = [];
   let skippedExternalScriptCount = 0;
 
-  let browser = null;
-  try {
-    browser = await chromium.launch({ headless: true, args: CHROMIUM_ARGS });
-    const context = await browser.newContext({ viewport: VIEWPORT, ignoreHTTPSErrors: true });
-    const page = await context.newPage();
-
-    if (isRemoteUrl) {
-      await page.route('**/*', (route) => {
-        const req = route.request();
-        const rType = req.resourceType();
-        const reqUrl = req.url();
-        if (
-          BLOCKED_RESOURCE_TYPES.has(rType) ||
-          VIDEO_URL_RE.test(reqUrl) ||
-          SKIP_SCRIPT_URL_RE.test(reqUrl)
-        ) {
-          return route.abort('blockedbyclient');
-        }
-        return route.continue();
-      });
-    }
+  return withPage(
+    async (page) => {
 
     if (isRemoteUrl && targetOrigin) {
       page.on('response', (response) => {
@@ -1655,7 +1638,8 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null) {
       'utf8'
     );
 
-    console.error(`Scanned ${sourceLabel} -> ${path.relative(process.cwd(), outputPath)}`);
+    const scanMs = Math.round(performance.now() - t0);
+    console.error(`Scanned ${sourceLabel} -> ${path.relative(process.cwd(), outputPath)} (${scanMs}ms)`);
     console.error(`Saved source bundle -> ${path.relative(process.cwd(), bundlePath)} (${styles.length} stylesheets, ${sourceBundle.scripts.length} scripts)`);
     console.error(
       `Elements: ${totalElementsSeen} seen -> ${totalRawNodes} raw -> ${nodes.length} sampled (cap ${maxNodes}, ${output.meta.visibleNodeCount} visible, ${hiddenCount} hidden, ${skippedLeafNoise} leaf noise skipped, ${skippedWrappers} empty wrappers skipped, ${skippedHidden} hidden skipped)`
@@ -1669,27 +1653,53 @@ async function scanDom(inputArg, outputArg, maxNodesOverride = null) {
     if (stateObjects.length > 0) {
       console.error(`Shared state objects: ${stateObjects.join(', ')}`);
     }
-  } finally {
-    if (browser) await browser.close().catch(() => {});
-  }
-}
 
-const cliArgs = process.argv.slice(2);
-let cliMaxNodes = null;
-const positionalArgs = [];
-for (const arg of cliArgs) {
-  if (arg.startsWith('--max-nodes=')) {
-    const parsed = Number(arg.split('=')[1]);
-    if (!Number.isInteger(parsed) || parsed <= 0) {
-      throw new Error(`Invalid --max-nodes value: ${arg}`);
+    return { topology: output, outputPath, bundlePath, scanMs };
+    },
+    {
+      viewport: VIEWPORT,
+      ignoreHTTPSErrors: true,
+      blockHeavyResources,
+      extraBlockedTypes: isRemoteUrl ? ['websocket'] : [],
+      blockUrlRe: isRemoteUrl ? COMBINED_BLOCK_URL_RE : null
     }
-    cliMaxNodes = parsed;
-  } else {
-    positionalArgs.push(arg);
-  }
+  );
 }
 
-scanDom(positionalArgs[0], positionalArgs[1], cliMaxNodes).catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+/**
+ * Callable in-process scan API (uses shared Playwright browser pool).
+ */
+export async function runScan(target, opts = {}) {
+  const outputPath = opts.outputPath || DEFAULT_OUTPUT;
+  const maxNodes = opts.maxNodes ?? null;
+  return scanDom(target, outputPath, maxNodes, opts);
+}
+
+const isEntrypoint =
+  process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+
+if (isEntrypoint) {
+  const cliArgs = process.argv.slice(2);
+  let cliMaxNodes = null;
+  const positionalArgs = [];
+  for (const arg of cliArgs) {
+    if (arg.startsWith('--max-nodes=')) {
+      const parsed = Number(arg.split('=')[1]);
+      if (!Number.isInteger(parsed) || parsed <= 0) {
+        throw new Error(`Invalid --max-nodes value: ${arg}`);
+      }
+      cliMaxNodes = parsed;
+    } else {
+      positionalArgs.push(arg);
+    }
+  }
+
+  runScan(positionalArgs[0], { outputPath: positionalArgs[1], maxNodes: cliMaxNodes })
+    .catch((err) => {
+      console.error(err);
+      process.exitCode = 1;
+    })
+    .finally(async () => {
+      await closeBrowser();
+    });
+}

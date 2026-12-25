@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import * as acorn from 'acorn';
 import * as walk from 'acorn-walk';
 import esbuild from 'esbuild';
-import { chromium } from 'playwright';
+import { withPage, closeBrowser } from '../browser/pool.js';
 
 const VIEWPORT = { width: 1280, height: 900 };
 const DEFAULT_CLUSTERS_PATH = 'output/clusters.json';
@@ -12,10 +12,9 @@ const DEFAULT_VAULT_DIR = 'vault';
 const MAX_EXTERNAL_SCRIPT_BYTES = 250 * 1024;
 const REMOTE_GOTO_TIMEOUT_MS = 25000;
 const REMOTE_SETTLE_WAIT_MS = 800;
-const CHROMIUM_ARGS = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
-const BLOCKED_RESOURCE_TYPES = new Set(['media', 'websocket']);
 const VIDEO_URL_RE = /\.(mp4|webm|m3u8|mov|avi|ogg|mkv)(\?|$)/i;
 const SKIP_SCRIPT_URL_RE = /(google-analytics|googletagmanager|gtag|analytics|doubleclick|facebook\.net|connect\.facebook|hotjar|segment\.io|clarity\.ms|sentry|mixpanel|amplitude|intercom|adsbygoogle|telemetry|beacon)/i;
+const COMBINED_BLOCK_URL_RE = new RegExp(`${VIDEO_URL_RE.source}|${SKIP_SCRIPT_URL_RE.source}`, 'i');
 const VAR_REF_RE = /var\(\s*(--[A-Za-z0-9_-]+)/g;
 const CUSTOM_PROP_DECL_RE = /(--[A-Za-z0-9_-]+)\s*:\s*([^;]+)/g;
 const PSEUDO_STATE_RE = /:(hover|focus-visible|focus-within|focus|active)\b/gi;
@@ -1930,27 +1929,8 @@ export async function extractCluster({
   const seenExternalUrls = new Set();
   const pendingExternalReads = [];
 
-  let browser = null;
-  try {
-    browser = await chromium.launch({ headless: true, args: CHROMIUM_ARGS });
-    const context = await browser.newContext({ viewport: VIEWPORT, ignoreHTTPSErrors: true });
-    const page = await context.newPage();
-
-    if (isRemote) {
-      await page.route('**/*', (route) => {
-        const req = route.request();
-        const rType = req.resourceType();
-        const reqUrl = req.url();
-        if (
-          BLOCKED_RESOURCE_TYPES.has(rType) ||
-          VIDEO_URL_RE.test(reqUrl) ||
-          SKIP_SCRIPT_URL_RE.test(reqUrl)
-        ) {
-          return route.abort('blockedbyclient');
-        }
-        return route.continue();
-      });
-    }
+  return withPage(
+    async (page, context) => {
 
     if (isRemote && targetOrigin) {
       page.on('response', (response) => {
@@ -2099,20 +2079,36 @@ export async function extractCluster({
     const manifestPath = path.join(vaultPath, 'manifest.json');
     await writeFile(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
 
-    console.log(`Extracted cluster ${numericClusterId} (${clusterNodes.length} nodes) -> ${path.relative(process.cwd(), vaultPath)}/`);
-    console.log(`  sourceUrl: ${manifest.sourceUrl}`);
-    console.log(`  custom element: <${tagName}></${tagName}>`);
-    console.log(`  confidence: ${confidence} | CSS: ${cssResult.ruleCount} rules, ${cssResult.customPropertyCount} :host vars (${cssResult.resolvedNodeCount} subtree nodes) | Shims: ${markupResult.shimCount} | JS: ${behaviorResult.statementCount} sliced statements`);
-    console.log(`  bundle: ${path.relative(process.cwd(), bundlePath)}`);
+    console.error(`Extracted cluster ${numericClusterId} (${clusterNodes.length} nodes) -> ${path.relative(process.cwd(), vaultPath)}/`);
+    console.error(`  sourceUrl: ${manifest.sourceUrl}`);
+    console.error(`  custom element: <${tagName}></${tagName}>`);
+    console.error(`  confidence: ${confidence} | CSS: ${cssResult.ruleCount} rules, ${cssResult.customPropertyCount} :host vars (${cssResult.resolvedNodeCount} subtree nodes) | Shims: ${markupResult.shimCount} | JS: ${behaviorResult.statementCount} sliced statements`);
+    console.error(`  bundle: ${path.relative(process.cwd(), bundlePath)}`);
 
     return {
       manifest,
       vaultPath,
       bundlePath
     };
-  } finally {
-    if (browser) await browser.close().catch(() => {});
-  }
+    },
+    {
+      viewport: VIEWPORT,
+      ignoreHTTPSErrors: true,
+      blockHeavyResources: isRemote,
+      extraBlockedTypes: isRemote ? ['websocket'] : [],
+      blockUrlRe: isRemote ? COMBINED_BLOCK_URL_RE : null
+    }
+  );
+}
+
+/**
+ * Callable in-process static extraction API (uses shared Playwright browser pool).
+ */
+export async function runStaticExtract(opts = {}) {
+  const t0 = performance.now();
+  const result = await extractCluster(opts);
+  const extractMs = Math.round(performance.now() - t0);
+  return { ...result, extractMs };
 }
 
 function parseCliArgs(argv) {
@@ -2145,8 +2141,12 @@ if (isMain) {
     console.error('Usage: node src/extractor/staticExtractor.js <clusterId> [slug] [--source=<url|path>] [--clusters=<path>]');
     process.exit(1);
   }
-  extractCluster(args).catch((err) => {
-    console.error(err);
-    process.exit(1);
-  });
+  runStaticExtract(args)
+    .catch((err) => {
+      console.error(err);
+      process.exitCode = 1;
+    })
+    .finally(async () => {
+      await closeBrowser();
+    });
 }

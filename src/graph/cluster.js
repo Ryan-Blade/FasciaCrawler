@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import louvain from 'graphology-communities-louvain';
 import { buildGraph, formatNodeLabel } from './buildGraph.js';
 
@@ -165,11 +166,20 @@ function computeCommunityModularity(edges, communities, resolution) {
   return perCluster;
 }
 
-async function run() {
+/**
+ * Callable in-process clustering API. Reads v2 topology JSON, runs O(n) buildGraph
+ * + Louvain clustering, writes output/clusters.json (compact when > 1,000 nodes).
+ */
+export async function runCluster(opts = {}) {
   const t0 = performance.now();
-  const { inputPath: rawInput, resolution } = parseArgs(process.argv.slice(2));
+  const rawInput = opts.inputPath || DEFAULT_INPUT;
+  const rawOutput = opts.outputPath || OUTPUT_PATH;
+  const resolution =
+    Number.isFinite(Number(opts.resolution)) && Number(opts.resolution) > 0
+      ? Number(opts.resolution)
+      : 1;
   const inputPath = path.resolve(process.cwd(), rawInput);
-  const outputPath = path.resolve(process.cwd(), OUTPUT_PATH);
+  const outputPath = path.resolve(process.cwd(), rawOutput);
 
   const raw = await readFile(inputPath, 'utf8');
   const topology = JSON.parse(raw);
@@ -323,9 +333,17 @@ async function run() {
       `Cluster ${cluster.id} "${cluster.name}" (${cluster.nodeCount} nodes, color=${cluster.color}, modularity=${cluster.modularity})`
     );
   }
+
+  return { output, outputPath, clusterMs: elapsedMs };
 }
 
-run().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+const isEntrypoint =
+  process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+
+if (isEntrypoint) {
+  const parsed = parseArgs(process.argv.slice(2));
+  runCluster(parsed).catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

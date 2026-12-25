@@ -4,7 +4,14 @@ import { pathToFileURL } from 'node:url';
 import * as acorn from 'acorn';
 import * as walk from 'acorn-walk';
 import esbuild from 'esbuild';
-import { chromium } from 'playwright';
+import { getOrOpenActivePage, closeBrowser } from '../browser/pool.js';
+
+function toSafeIdSelector(id) {
+  const raw = String(id || '').trim();
+  if (!raw) return '';
+  if (/^[A-Za-z_][A-Za-z0-9_-]*$/.test(raw)) return `#${raw}`;
+  return `[id="${raw.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`;
+}
 
 const VIEWPORT = { width: 1280, height: 900 };
 const DEFAULT_CLUSTERS_PATH = 'output/clusters.json';
@@ -12,15 +19,102 @@ const DEFAULT_VAULT_DIR = 'vault';
 const MAX_EXTERNAL_SCRIPT_BYTES = 250 * 1024;
 const REMOTE_GOTO_TIMEOUT_MS = 25000;
 const REMOTE_SETTLE_WAIT_MS = 800;
-const CHROMIUM_ARGS = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
-const BLOCKED_RESOURCE_TYPES = new Set(['media', 'websocket']);
+const CDP_CONCURRENCY = 12;
+const ASSET_CACHE_MAX_URLS = 5;
 const VIDEO_URL_RE = /\.(mp4|webm|m3u8|mov|avi|ogg|mkv)(\?|$)/i;
 const SKIP_SCRIPT_URL_RE = /(google-analytics|googletagmanager|gtag|analytics|doubleclick|facebook\.net|connect\.facebook|hotjar|segment\.io|clarity\.ms|sentry|mixpanel|amplitude|intercom|adsbygoogle|telemetry|beacon)/i;
+const COMBINED_BLOCK_URL_RE = new RegExp(`${VIDEO_URL_RE.source}|${SKIP_SCRIPT_URL_RE.source}`, 'i');
 const VAR_REF_RE = /var\(\s*(--[A-Za-z0-9_-]+)/g;
 const CUSTOM_PROP_DECL_RE = /(--[A-Za-z0-9_-]+)\s*:\s*([^;]+)/g;
 const PSEUDO_STATE_RE = /:(hover|focus-visible|focus-within|focus|active)\b/gi;
 const STATE_CLASS_RE = /\.(is-open|is-active|is-visible|is-hidden|open|active|show|visible|expanded|selected)\b/gi;
 const CSS_URL_RE = /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi;
+
+/**
+ * Runs `fn(item, index)` across `items` with at most `concurrency` promises in flight,
+ * preserving result order.
+ */
+async function mapWithConcurrency(items, concurrency, fn) {
+  const list = Array.isArray(items) ? items : [];
+  if (list.length === 0) return [];
+  const limit = Math.max(1, Math.min(concurrency, list.length));
+  const results = new Array(list.length);
+  let nextIdx = 0;
+
+  const workers = Array.from({ length: limit }, async () => {
+    while (true) {
+      const idx = nextIdx;
+      nextIdx += 1;
+      if (idx >= list.length) break;
+      results[idx] = await fn(list[idx], idx);
+    }
+  });
+
+  await Promise.all(workers);
+  return results;
+}
+
+// In-memory LRU cache (max 5 normalized target URLs) for fetched same-origin scripts,
+// parsed script ASTs, and raw stylesheet texts so back-to-back C0/C1/C2 extractions
+// skip re-downloading and re-parsing the same assets.
+const assetLruCache = new Map();
+let assetCacheHits = 0;
+let assetCacheMisses = 0;
+
+function normalizeAssetCacheKey(targetSource) {
+  const raw = String(targetSource || '').trim();
+  if (!raw) return '';
+  if (isHttpUrl(raw)) {
+    try {
+      const u = new URL(raw);
+      u.hash = '';
+      return u.href;
+    } catch {
+      return raw;
+    }
+  }
+  return path.resolve(raw).replace(/\\/g, '/').toLowerCase();
+}
+
+function getCachedAssets(cacheKey) {
+  if (!cacheKey || !assetLruCache.has(cacheKey)) {
+    assetCacheMisses += 1;
+    return null;
+  }
+  const entry = assetLruCache.get(cacheKey);
+  // Refresh LRU recency
+  assetLruCache.delete(cacheKey);
+  assetLruCache.set(cacheKey, entry);
+  assetCacheHits += 1;
+  return entry;
+}
+
+function setCachedAssets(cacheKey, entry) {
+  if (!cacheKey) return;
+  if (assetLruCache.has(cacheKey)) {
+    assetLruCache.delete(cacheKey);
+  } else if (assetLruCache.size >= ASSET_CACHE_MAX_URLS) {
+    const oldestKey = assetLruCache.keys().next().value;
+    if (oldestKey !== undefined) assetLruCache.delete(oldestKey);
+  }
+  assetLruCache.set(cacheKey, entry);
+}
+
+export function clearAssetCache() {
+  assetLruCache.clear();
+  assetCacheHits = 0;
+  assetCacheMisses = 0;
+}
+
+export function getAssetCacheStats() {
+  return {
+    size: assetLruCache.size,
+    maxSize: ASSET_CACHE_MAX_URLS,
+    hits: assetCacheHits,
+    misses: assetCacheMisses,
+    keys: [...assetLruCache.keys()]
+  };
+}
 
 /**
  * Rewrites relative url(...) paths inside CSS text against baseUrl,
@@ -493,13 +587,19 @@ function inspectBehaviorAst(behaviorJs) {
  */
 export async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynamicClasses = [], options = {}) {
   const pageBaseUrl = options.baseUrl || (await page.evaluate(() => document.baseURI));
-  const styleSheetsMap = new Map(); // styleSheetId -> { styleSheetId, sourceURL }
+  const cachedStylesheets = options.cachedStylesheets instanceof Map ? options.cachedStylesheets : null;
+  const cachedParsedRules = options.cachedParsedRules instanceof Map ? options.cachedParsedRules : null;
+  const styleSheetsMap = new Map(); // styleSheetId -> { styleSheetId, sourceURL, cacheKey }
+  let inlineSheetSeq = 0;
   if (Array.isArray(options.styleSheets)) {
     for (const sh of options.styleSheets) {
       if (sh?.styleSheetId && sh.origin !== 'user-agent') {
+        const sourceURL = sh.sourceURL || '';
+        const cacheKey = sourceURL ? `url:${sourceURL}` : `inline:${inlineSheetSeq++}`;
         styleSheetsMap.set(sh.styleSheetId, {
           styleSheetId: sh.styleSheetId,
-          sourceURL: sh.sourceURL || ''
+          sourceURL,
+          cacheKey
         });
       }
     }
@@ -508,9 +608,10 @@ export async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynam
   const { root: docRoot } = await cdp.send('DOM.getDocument', { depth: 0 });
 
   // Collect unique CDP nodeIds from cluster nodes AND full descendant subtrees of each root
-  const cdpNodes = []; // { nodeId, tagName, hasListener }
+  const cdpNodes = []; // { nodeId, tagName, classKey, parentTag }
   const seenCdpIds = new Set();
   const listenerNodeIds = new Set();
+  const tagByCdpNodeId = new Map();
   const rootPathsForSheetScan = [];
   const rootIdsForSheetScan = [];
 
@@ -518,6 +619,25 @@ export async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynam
   const getNodeTag = (node) => (node?.type || node?.platformRaw?.tag || '').toLowerCase();
   const getNodePath = (node) => node?.domPath || node?.path || '';
   const getNodeEvents = (node) => node?.eventListeners || node?.signals?.events || [];
+  const sortedClassKeyFromString = (raw) => {
+    if (!raw || typeof raw !== 'string') return '';
+    const parts = raw.trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return '';
+    if (parts.length === 1) return parts[0];
+    return [...new Set(parts)].sort().join('.');
+  };
+  const classKeyFromAttrArray = (attrs) => {
+    if (!Array.isArray(attrs)) return '';
+    for (let i = 0; i < attrs.length - 1; i += 2) {
+      if (attrs[i] === 'class') return sortedClassKeyFromString(attrs[i + 1]);
+    }
+    return '';
+  };
+
+  const clusterNodeById = new Map();
+  for (const n of clusterNodes) {
+    if (n?.id) clusterNodeById.set(n.id, n);
+  }
 
   const queryNodeId = async (node) => {
     const queries = [];
@@ -525,7 +645,7 @@ export async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynam
     const nodeAttrs = getNodeAttrs(node);
     // Prefer exact domPath (preserves :nth-of-type for repeated classes like li.col-xs-6 / div.page_inner)
     if (nodePath) queries.push(nodePath);
-    if (nodeAttrs.id) queries.push(`#${nodeAttrs.id}`);
+    if (nodeAttrs.id) queries.push(toSafeIdSelector(nodeAttrs.id));
 
     const expanded = [];
     for (const q of queries) {
@@ -550,56 +670,116 @@ export async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynam
     return 0;
   };
 
-  const addCdpNode = (nodeId, tagName = '', hasListener = false) => {
+  const addCdpNode = (nodeId, tagName = '', hasListener = false, classKey = '', parentTag = '') => {
+    const normTag = (tagName || '').toLowerCase();
     if (!nodeId || seenCdpIds.has(nodeId)) {
       if (hasListener && nodeId) listenerNodeIds.add(nodeId);
       return;
     }
     seenCdpIds.add(nodeId);
+    if (normTag) tagByCdpNodeId.set(nodeId, normTag);
     if (hasListener) listenerNodeIds.add(nodeId);
-    cdpNodes.push({ nodeId, tagName: tagName.toLowerCase() });
+    cdpNodes.push({
+      nodeId,
+      tagName: normTag,
+      classKey: classKey || '',
+      parentTag: (parentTag || '').toLowerCase()
+    });
   };
 
-  // First resolve cluster nodes (to mark listener nodes accurately)
-  for (const node of clusterNodes) {
+  // Resolve cluster nodes in parallel (bounded concurrency 12)
+  const resolvedCluster = await mapWithConcurrency(clusterNodes, CDP_CONCURRENCY, async (node) => {
     const nid = await queryNodeId(node);
-    if (nid) {
-      addCdpNode(nid, getNodeTag(node), getNodeEvents(node).length > 0);
-    }
+    if (!nid) return null;
+    const attrs = getNodeAttrs(node);
+    const parentId = node.parentId ?? node.parent ?? null;
+    const parentTag = parentId && clusterNodeById.has(parentId)
+      ? getNodeTag(clusterNodeById.get(parentId))
+      : '';
+    return {
+      nid,
+      tag: getNodeTag(node),
+      hasListener: getNodeEvents(node).length > 0,
+      classKey: sortedClassKeyFromString(attrs.class || (Array.isArray(node.signals?.tokens) ? node.signals.tokens.join(' ') : '')),
+      parentTag
+    };
+  });
+  for (const item of resolvedCluster) {
+    if (item) addCdpNode(item.nid, item.tag, item.hasListener, item.classKey, item.parentTag);
   }
 
-  // Then walk EVERY descendant inside each root's live DOM subtree (captures internal wrappers
-  // like .cart-header, .cart-body, .cart-summary, .cart-total-row, .cart-actions even if omitted
-  // from clusters.json)
-  for (const rootNode of rootNodes) {
+  // Walk EVERY descendant inside each root's live DOM subtree with bounded parallel CDP batching
+  const resolvedRoots = await mapWithConcurrency(rootNodes, CDP_CONCURRENCY, async (rootNode) => {
     const rootAttrs = getNodeAttrs(rootNode);
     const rootPath = getNodePath(rootNode);
     if (rootAttrs.id) rootIdsForSheetScan.push(rootAttrs.id);
     if (rootPath) rootPathsForSheetScan.push(rootPath);
 
     const rootCdpId = await queryNodeId(rootNode);
-    if (!rootCdpId) continue;
-    addCdpNode(rootCdpId, getNodeTag(rootNode), getNodeEvents(rootNode).length > 0);
+    if (!rootCdpId) return null;
+    return { rootNode, rootCdpId };
+  });
+
+  for (const entry of resolvedRoots) {
+    if (!entry) continue;
+    const { rootNode, rootCdpId } = entry;
+    const rootTag = getNodeTag(rootNode);
+    const rootAttrs = getNodeAttrs(rootNode);
+    addCdpNode(
+      rootCdpId,
+      rootTag,
+      getNodeEvents(rootNode).length > 0,
+      sortedClassKeyFromString(rootAttrs.class || ''),
+      ''
+    );
 
     try {
       const { nodeIds: descIds = [] } = await cdp.send('DOM.querySelectorAll', {
         nodeId: rootCdpId,
         selector: '*'
       });
-      for (const did of descIds) {
-        if (seenCdpIds.has(did)) continue;
-        let tagName = '';
+      const unseenDescIds = descIds.filter((did) => !seenCdpIds.has(did));
+      const described = await mapWithConcurrency(unseenDescIds, CDP_CONCURRENCY, async (did) => {
         try {
           const desc = await cdp.send('DOM.describeNode', { nodeId: did, depth: 0 });
-          tagName = desc?.node?.nodeName || '';
+          const n = desc?.node;
+          return {
+            did,
+            tagName: (n?.nodeName || '').toLowerCase(),
+            classKey: classKeyFromAttrArray(n?.attributes),
+            parentId: n?.parentId || 0
+          };
         } catch {
-          // ignore
+          return { did, tagName: '', classKey: '', parentId: 0 };
         }
-        addCdpNode(did, tagName, false);
+      });
+      // Populate tagByCdpNodeId first so parentTag lookup works regardless of order
+      for (const d of described) {
+        if (d.tagName) tagByCdpNodeId.set(d.did, d.tagName);
+      }
+      for (const d of described) {
+        const parentTag = (d.parentId && tagByCdpNodeId.get(d.parentId)) || rootTag || '';
+        addCdpNode(d.did, d.tagName, false, d.classKey, parentTag);
       }
     } catch {
       // ignore if subtree traversal fails
     }
+  }
+
+  // Deduplicate elements sharing exact tag + sorted class list + parent tag inside the cluster
+  // before querying CSS.getMatchedStylesForNode so repeated cards never fetch identical CSS 20x.
+  const dedupedCdpNodes = [];
+  const seenStyleSigs = new Set();
+  let skippedDuplicateStyleNodes = 0;
+
+  for (const item of cdpNodes) {
+    const sig = `${item.tagName}|${item.classKey}|${item.parentTag}`;
+    if (seenStyleSigs.has(sig)) {
+      skippedDuplicateStyleNodes += 1;
+      continue;
+    }
+    seenStyleSigs.add(sig);
+    dedupedCdpNodes.push(item);
   }
 
   const ruleMap = new Map(); // normalizedKey -> formatted rule block
@@ -665,14 +845,24 @@ export async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynam
     recordRule(selector, cssText, mediaText);
   };
 
-  // Fetch matched styles for every resolved node across full root subtrees
-  for (const { nodeId: cdpNodeId, tagName } of cdpNodes) {
-    let matched;
-    try {
-      matched = await cdp.send('CSS.getMatchedStylesForNode', { nodeId: cdpNodeId });
-    } catch {
-      continue;
+  // Fetch matched styles for deduplicated nodes in bounded parallel batches (12 at a time)
+  const matchedResults = await mapWithConcurrency(
+    dedupedCdpNodes,
+    CDP_CONCURRENCY,
+    async ({ nodeId: cdpNodeId, tagName }) => {
+      try {
+        const matched = await cdp.send('CSS.getMatchedStylesForNode', { nodeId: cdpNodeId });
+        return { cdpNodeId, tagName, matched };
+      } catch {
+        return null;
+      }
     }
+  );
+
+  const interactiveForPseudo = [];
+  for (const entry of matchedResults) {
+    if (!entry) continue;
+    const { cdpNodeId, tagName, matched } = entry;
 
     for (const ruleMatch of matched.matchedCSSRules || []) {
       recordMatchedRule(ruleMatch);
@@ -699,7 +889,8 @@ export async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynam
         if (rule.styleSheetId && !styleSheetsMap.has(rule.styleSheetId)) {
           styleSheetsMap.set(rule.styleSheetId, {
             styleSheetId: rule.styleSheetId,
-            sourceURL: ''
+            sourceURL: '',
+            cacheKey: `inline:${inlineSheetSeq++}`
           });
         }
         const cssText = rule.style?.cssText || '';
@@ -725,41 +916,46 @@ export async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynam
       }
     }
 
-    // Capture :hover / :focus / :active rules via CDP forcePseudoState on interactive elements
     if (['a', 'button', 'input', 'select', 'textarea'].includes(tagName) || listenerNodeIds.has(cdpNodeId)) {
-      for (const pseudoState of ['hover', 'focus', 'active']) {
-        try {
-          await cdp.send('CSS.forcePseudoState', {
-            nodeId: cdpNodeId,
-            forcedPseudoClasses: [pseudoState]
-          });
-          const forcedMatched = await cdp.send('CSS.getMatchedStylesForNode', {
-            nodeId: cdpNodeId
-          });
-          for (const ruleMatch of forcedMatched.matchedCSSRules || []) {
-            const sel = ruleMatch?.rule?.selectorList?.text || '';
-            if (PSEUDO_STATE_RE.test(sel)) {
-              PSEUDO_STATE_RE.lastIndex = 0;
-              recordMatchedRule(ruleMatch);
-            }
-            PSEUDO_STATE_RE.lastIndex = 0;
-          }
-        } catch {
-          // Ignore individual pseudo-state query failures
-        }
-      }
-      try {
-        await cdp.send('CSS.forcePseudoState', {
-          nodeId: cdpNodeId,
-          forcedPseudoClasses: []
-        });
-      } catch {
-        // Ignore cleanup failure
-      }
+      interactiveForPseudo.push(cdpNodeId);
     }
   }
 
-  // Fetch raw stylesheet text via CDP CSS.getStyleSheetText (avoids CORS document.styleSheets errors)
+  // Capture :hover / :focus / :active rules in bounded parallel batches across interactive signatures
+  await mapWithConcurrency(interactiveForPseudo, CDP_CONCURRENCY, async (cdpNodeId) => {
+    for (const pseudoState of ['hover', 'focus', 'active']) {
+      try {
+        await cdp.send('CSS.forcePseudoState', {
+          nodeId: cdpNodeId,
+          forcedPseudoClasses: [pseudoState]
+        });
+        const forcedMatched = await cdp.send('CSS.getMatchedStylesForNode', {
+          nodeId: cdpNodeId
+        });
+        for (const ruleMatch of forcedMatched.matchedCSSRules || []) {
+          const sel = ruleMatch?.rule?.selectorList?.text || '';
+          if (PSEUDO_STATE_RE.test(sel)) {
+            PSEUDO_STATE_RE.lastIndex = 0;
+            recordMatchedRule(ruleMatch);
+          }
+          PSEUDO_STATE_RE.lastIndex = 0;
+        }
+      } catch {
+        // Ignore individual pseudo-state query failures
+      }
+    }
+    try {
+      await cdp.send('CSS.forcePseudoState', {
+        nodeId: cdpNodeId,
+        forcedPseudoClasses: []
+      });
+    } catch {
+      // Ignore cleanup failure
+    }
+  });
+
+  // Fetch raw stylesheet text via CDP CSS.getStyleSheetText in parallel (12 at a time),
+  // reusing cached stylesheet strings & parsed rules when present in the URL LRU cache.
   const dynClassPatterns = dynamicClasses.map((cls) => ({
     cls,
     re: new RegExp(`\\.${cls.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_-])`)
@@ -768,19 +964,44 @@ export async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynam
   const candidateStateRules = []; // { selector, cssText, mediaText, strippedParts }
   const selectorsToCheck = new Set();
 
-  for (const sheet of styleSheetsMap.values()) {
-    let sheetText = '';
-    try {
-      const res = await cdp.send('CSS.getStyleSheetText', { styleSheetId: sheet.styleSheetId });
-      sheetText = res?.text || '';
-    } catch {
-      // Skip unreadable/detached stylesheets without throwing
-      continue;
-    }
-    if (!sheetText) continue;
+  const sheetEntries = await mapWithConcurrency(
+    [...styleSheetsMap.values()],
+    CDP_CONCURRENCY,
+    async (sheet) => {
+      const sheetKey = sheet.cacheKey || (sheet.sourceURL ? `url:${sheet.sourceURL}` : sheet.styleSheetId);
+      if (cachedParsedRules && sheet.sourceURL && cachedParsedRules.has(sheetKey)) {
+        return { sheet, parsedRules: cachedParsedRules.get(sheetKey) };
+      }
 
+      let sheetText = '';
+      if (cachedStylesheets && sheet.sourceURL && cachedStylesheets.has(sheetKey)) {
+        sheetText = cachedStylesheets.get(sheetKey);
+      } else {
+        try {
+          const res = await cdp.send('CSS.getStyleSheetText', { styleSheetId: sheet.styleSheetId });
+          sheetText = res?.text || '';
+          if (cachedStylesheets && sheet.sourceURL && sheetText) {
+            cachedStylesheets.set(sheetKey, sheetText);
+          }
+        } catch {
+          // Skip unreadable/detached stylesheets without throwing
+          return null;
+        }
+      }
+      if (!sheetText) return null;
+
+      const parsedRules = parseCssRulesFromText(sheetText);
+      if (cachedParsedRules && sheet.sourceURL) {
+        cachedParsedRules.set(sheetKey, parsedRules);
+      }
+      return { sheet, parsedRules };
+    }
+  );
+
+  for (const item of sheetEntries) {
+    if (!item) continue;
+    const { sheet, parsedRules } = item;
     const sheetBaseUrl = sheet.sourceURL || pageBaseUrl;
-    const parsedRules = parseCssRulesFromText(sheetText);
 
     for (const rule of parsedRules) {
       const sel = rule.selector || '';
@@ -972,8 +1193,228 @@ export async function extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynam
     ruleCount: ruleMap.size,
     customPropertyCount: resolvedVars.size,
     resolvedNodeCount: cdpNodes.length,
+    queriedStyleNodeCount: dedupedCdpNodes.length,
+    dedupedStyleNodeCount: skippedDuplicateStyleNodes,
     dynamicClassesMatched: dynamicClasses
   };
+}
+
+/**
+ * Single page.evaluate() CSS matcher over readable document.styleSheets rules
+ * against deduplicated cluster subtree elements (tag + sorted classes + parent tag).
+ * Reports unreadableSheetCount so caller falls back to CDP only for cross-origin sheets.
+ */
+async function extractCssInPage(page, clusterNodes, rootNodes, dynamicClasses = [], options = {}) {
+  const rootDescriptors = rootNodes.map((n) => ({
+    id: n?.attributes?.id || n?.platformRaw?.attributes?.id || null,
+    domPath: n?.domPath || n?.path || ''
+  }));
+  const baseUrlOverride = options.baseUrl || null;
+
+  return page.evaluate(
+    ({ roots, dynClasses, baseOverride }) => {
+      const baseHref = baseOverride || document.baseURI;
+      const PSEUDO_RE = /:(hover|focus-visible|focus-within|focus|active)\b/gi;
+      const VAR_RE = /var\(\s*(--[A-Za-z0-9_-]+)/g;
+      const PROP_RE = /(--[A-Za-z0-9_-]+)\s*:\s*([^;]+)/g;
+      const safeIdSel = (id) => {
+        const raw = String(id || '').trim();
+        if (!raw) return '';
+        if (/^[A-Za-z_][A-Za-z0-9_-]*$/.test(raw)) return `#${raw}`;
+        return `[id="${raw.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`;
+      };
+
+      const absolutizeUrls = (cssText, sheetBase) => {
+        if (!cssText || !/^https?:\/\//i.test(sheetBase || '')) return cssText;
+        return cssText.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (full, quote, rawUrl) => {
+          const t = rawUrl.trim();
+          if (!t || /^(data:|blob:|about:|#|https?:)/i.test(t)) return full;
+          try {
+            return `url(${quote || '"'}${new URL(t, sheetBase).href}${quote || '"'})`;
+          } catch {
+            return full;
+          }
+        });
+      };
+
+      // Locate live root elements safely (supports IDs with `:`, `?`, etc.)
+      const liveRoots = [];
+      for (const r of roots) {
+        let el = null;
+        if (r.id) {
+          el = document.getElementById(r.id);
+          if (!el) {
+            try { el = document.querySelector(safeIdSel(r.id)); } catch {}
+          }
+        }
+        if (!el && r.domPath) {
+          try { el = document.querySelector(r.domPath); } catch {}
+        }
+        if (el && !liveRoots.includes(el)) liveRoots.push(el);
+      }
+
+      // Deduplicate elements sharing exact tag + sorted class list + parent tag
+      const uniqueEls = [];
+      const seenSigs = new Set();
+      let totalNodes = 0;
+      const pushEl = (el) => {
+        if (!el || el.nodeType !== Node.ELEMENT_NODE) return;
+        totalNodes += 1;
+        const tag = el.tagName.toLowerCase();
+        const cls = (el.getAttribute('class') || '').trim().split(/\s+/).filter(Boolean).sort().join('.');
+        const pTag = el.parentElement ? el.parentElement.tagName.toLowerCase() : '';
+        const sig = `${tag}|${cls}|${pTag}`;
+        if (seenSigs.has(sig)) return;
+        seenSigs.add(sig);
+        uniqueEls.push(el);
+      };
+      for (const root of liveRoots) {
+        pushEl(root);
+        root.querySelectorAll('*').forEach(pushEl);
+      }
+
+      const dynPatterns = (dynClasses || []).map((cls) => new RegExp(`\\.${cls.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_-])`));
+      const customPropDefs = new Map();
+      const referencedVars = new Set();
+      const inheritedBase = new Map();
+      const rules = [];
+      const seenRuleKeys = new Set();
+      let unreadableSheetCount = 0;
+
+      const collectVars = (text) => {
+        if (!text) return;
+        let m;
+        PROP_RE.lastIndex = 0;
+        while ((m = PROP_RE.exec(text)) !== null) {
+          if (!customPropDefs.has(m[1])) customPropDefs.set(m[1], m[2].trim());
+        }
+        VAR_RE.lastIndex = 0;
+        while ((m = VAR_RE.exec(text)) !== null) {
+          referencedVars.add(m[1]);
+        }
+      };
+
+      const walkCssRules = (cssRuleList, mediaText, sheetBase) => {
+        for (const rule of cssRuleList) {
+          if (rule.type === CSSRule.MEDIA_RULE) {
+            const cond = rule.conditionText || rule.media?.mediaText || '';
+            walkCssRules(rule.cssRules, mediaText ? `${mediaText} and ${cond}` : cond, sheetBase);
+            continue;
+          }
+          if (rule.type !== CSSRule.STYLE_RULE) continue;
+          const sel = rule.selectorText || '';
+          const rawBody = rule.style?.cssText || '';
+          if (!sel || !rawBody.trim()) continue;
+          const cssText = absolutizeUrls(rawBody, sheetBase);
+
+          if (/^\s*:root\s*$/.test(sel)) {
+            collectVars(cssText);
+            continue;
+          }
+          if (/(^|,)\s*(html|body)\s*(,|$)/.test(sel)) {
+            for (const d of cssText.split(';')) {
+              const idx = d.indexOf(':');
+              if (idx === -1) continue;
+              const p = d.slice(0, idx).trim().toLowerCase();
+              const v = d.slice(idx + 1).trim();
+              if (v && !inheritedBase.has(p) && ['font-family', 'color', 'line-height', 'font-size'].includes(p)) {
+                inheritedBase.set(p, v);
+              }
+            }
+          }
+
+          let matched = dynPatterns.some((re) => re.test(sel));
+          if (!matched) {
+            const stripped = sel.replace(PSEUDO_RE, '').trim();
+            PSEUDO_RE.lastIndex = 0;
+            const parts = stripped.split(',').map((p) => p.trim()).filter(Boolean);
+            for (const part of parts) {
+              if (matched) break;
+              for (const el of uniqueEls) {
+                try {
+                  if (el.matches(part)) { matched = true; break; }
+                } catch {}
+              }
+            }
+          }
+          if (!matched) continue;
+
+          collectVars(cssText);
+          const cleanSel = sel.replace(/(^|[\s,])\s*:root(?=[\s,:{.#[>~+]|$)/g, '$1:host');
+          const key = `${mediaText || ''}|${cleanSel}|${cssText}`;
+          if (seenRuleKeys.has(key)) continue;
+          seenRuleKeys.add(key);
+
+          const bodyLines = cssText
+            .split(';')
+            .map((l) => l.trim())
+            .filter(Boolean)
+            .map((l) => `  ${l};`)
+            .join('\n');
+          if (!bodyLines) continue;
+          const block = `${cleanSel} {\n${bodyLines}\n}`;
+          rules.push(mediaText ? `@media ${mediaText} {\n${block.replace(/^/gm, '  ')}\n}` : block);
+        }
+      };
+
+      for (const sheet of Array.from(document.styleSheets)) {
+        try {
+          const cssRules = sheet.cssRules;
+          if (cssRules) walkCssRules(cssRules, null, sheet.href || baseHref);
+        } catch {
+          unreadableSheetCount += 1;
+        }
+      }
+
+      // Inline styles on cluster elements (collect custom property refs)
+      for (const el of uniqueEls) {
+        const inlineCss = el.getAttribute('style');
+        if (inlineCss) collectVars(inlineCss);
+      }
+
+      // Transitive custom properties closure -> :host
+      const resolvedVars = [];
+      const queue = [...referencedVars];
+      const seenVars = new Set();
+      while (queue.length > 0) {
+        const name = queue.shift();
+        if (seenVars.has(name)) continue;
+        seenVars.add(name);
+        if (!customPropDefs.has(name)) continue;
+        const val = customPropDefs.get(name);
+        resolvedVars.push([name, val]);
+        let m;
+        VAR_RE.lastIndex = 0;
+        while ((m = VAR_RE.exec(val)) !== null) {
+          if (!seenVars.has(m[1])) queue.push(m[1]);
+        }
+      }
+
+      const hostLines = ['  display: block;', '  box-sizing: border-box;'];
+      for (const [p, v] of inheritedBase.entries()) hostLines.push(`  ${p}: ${v};`);
+      for (const [n, v] of resolvedVars) hostLines.push(`  ${n}: ${v};`);
+
+      const sections = [
+        `/* Extracted by Stratum staticExtractor in-page matcher (${rules.length} rules, ${resolvedVars.length} custom properties) */`,
+        `:host {\n${hostLines.join('\n')}\n}`,
+        `*, *::before, *::after {\n  box-sizing: border-box;\n}`,
+        `[data-stratum-shim="true"] {\n  display: contents;\n}`,
+        ...rules
+      ];
+
+      return {
+        css: sections.join('\n\n') + '\n',
+        ruleCount: rules.length,
+        customPropertyCount: resolvedVars.length,
+        resolvedNodeCount: totalNodes,
+        queriedStyleNodeCount: uniqueEls.length,
+        dedupedStyleNodeCount: Math.max(0, totalNodes - uniqueEls.length),
+        unreadableSheetCount,
+        dynamicClassesMatched: dynClasses || []
+      };
+    },
+    { roots: rootDescriptors, dynClasses: dynamicClasses, baseOverride: baseUrlOverride }
+  );
 }
 
 /**
@@ -1485,11 +1926,14 @@ function sliceBehaviorJs(scripts, clusterIds, clusterClasses, clusterNodes) {
   let matchedStatements = 0;
 
   for (const script of scripts) {
-    let ast;
-    try {
-      ast = parseScriptAst(script.code);
-    } catch {
-      continue;
+    let ast = script.ast || null;
+    if (!ast) {
+      try {
+        ast = parseScriptAst(script.code);
+        script.ast = ast;
+      } catch {
+        continue;
+      }
     }
 
     const body = ast.body || [];
@@ -1926,74 +2370,107 @@ export async function extractCluster({
     }
   }
 
+  const cacheKey = normalizeAssetCacheKey(targetSource);
+  const cachedEntry = getCachedAssets(cacheKey);
+  const cacheHit = Boolean(cachedEntry);
+  const stylesheetsByKey = cachedEntry?.stylesheetsByKey || new Map();
+  const parsedRulesByKey = cachedEntry?.parsedRulesByKey || new Map();
+
   const externalScripts = [];
   const seenExternalUrls = new Set();
   const pendingExternalReads = [];
 
-  let browser = null;
-  try {
-    browser = await chromium.launch({ headless: true, args: CHROMIUM_ARGS });
-    const context = await browser.newContext({ viewport: VIEWPORT, ignoreHTTPSErrors: true });
-    const page = await context.newPage();
+  const onResponse =
+    isRemote && targetOrigin && !cacheHit
+      ? (response) => {
+          const resUrl = response.url();
+          if (seenExternalUrls.has(resUrl)) return;
+          let resOrigin;
+          try {
+            resOrigin = new URL(resUrl).origin;
+          } catch {
+            return;
+          }
+          if (resOrigin !== targetOrigin) return;
+          if (response.status() < 200 || response.status() >= 300) return;
+          if (!isJavaScriptResponse(response)) return;
+          const contentLength = Number(response.headers()['content-length'] || 0);
+          if (contentLength > MAX_EXTERNAL_SCRIPT_BYTES) return;
 
-    if (isRemote) {
-      await page.route('**/*', (route) => {
-        const req = route.request();
-        const rType = req.resourceType();
-        const reqUrl = req.url();
-        if (
-          BLOCKED_RESOURCE_TYPES.has(rType) ||
-          VIDEO_URL_RE.test(reqUrl) ||
-          SKIP_SCRIPT_URL_RE.test(reqUrl)
-        ) {
-          return route.abort('blockedbyclient');
+          seenExternalUrls.add(resUrl);
+          pendingExternalReads.push(
+            (async () => {
+              try {
+                const text = await response.text();
+                if (Buffer.byteLength(text, 'utf8') > MAX_EXTERNAL_SCRIPT_BYTES) return;
+                externalScripts.push({ code: text, origin: 'external', label: resUrl });
+              } catch {
+                // ignore unreadable response body
+              }
+            })()
+          );
         }
-        return route.continue();
-      });
-    }
+      : null;
 
-    if (isRemote && targetOrigin) {
-      page.on('response', (response) => {
-        const resUrl = response.url();
-        if (seenExternalUrls.has(resUrl)) return;
-        let resOrigin;
-        try {
-          resOrigin = new URL(resUrl).origin;
-        } catch {
-          return;
-        }
-        if (resOrigin !== targetOrigin) return;
-        if (response.status() < 200 || response.status() >= 300) return;
-        if (!isJavaScriptResponse(response)) return;
-        const contentLength = Number(response.headers()['content-length'] || 0);
-        if (contentLength > MAX_EXTERNAL_SCRIPT_BYTES) return;
+  const { page, context, reused, navMs } = await getOrOpenActivePage(gotoUrl, {
+    viewport: VIEWPORT,
+    ignoreHTTPSErrors: true,
+    blockHeavyResources: isRemote,
+    extraBlockedTypes: isRemote ? ['websocket'] : [],
+    blockUrlRe: isRemote ? COMBINED_BLOCK_URL_RE : null,
+    timeout: REMOTE_GOTO_TIMEOUT_MS,
+    settleWaitMs: isRemote ? REMOTE_SETTLE_WAIT_MS : 80,
+    onResponse
+  });
 
-        seenExternalUrls.add(resUrl);
-        pendingExternalReads.push(
-          (async () => {
-            try {
-              const text = await response.text();
-              if (Buffer.byteLength(text, 'utf8') > MAX_EXTERNAL_SCRIPT_BYTES) return;
-              externalScripts.push({ code: text, origin: 'external', label: resUrl });
-            } catch {
-              // ignore unreadable response body
-            }
-          })()
-        );
-      });
-    }
+  if (pendingExternalReads.length > 0) {
+    await Promise.race([
+      Promise.allSettled(pendingExternalReads),
+      new Promise((resolve) => setTimeout(resolve, 3000))
+    ]);
+  }
 
-    await page.goto(gotoUrl, { waitUntil: 'domcontentloaded', timeout: REMOTE_GOTO_TIMEOUT_MS });
-    await page.waitForTimeout(REMOTE_SETTLE_WAIT_MS);
+  let allScripts;
+  if (cacheHit) {
+    allScripts = cachedEntry.scripts;
+  } else {
+    const inlineScripts = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('script'))
+        .filter((s) => {
+          if (s.hasAttribute('src')) return false;
+          const t = (s.getAttribute('type') || '').trim().toLowerCase();
+          return t === '' || t === 'text/javascript' || t === 'application/javascript' || t === 'module';
+        })
+        .map((s, idx) => ({
+          code: s.textContent || '',
+          origin: 'inline',
+          label: `inline script #${idx + 1}`
+        }))
+    );
+    allScripts = [...inlineScripts, ...externalScripts];
+  }
 
-    if (pendingExternalReads.length > 0) {
-      await Promise.race([
-        Promise.allSettled(pendingExternalReads),
-        new Promise((resolve) => setTimeout(resolve, 3000))
-      ]);
-    }
+  // Slice behavior.js first so dynamic classes and .closest() selectors inform CSS & HTML extraction
+  const behaviorResult = sliceBehaviorJs(
+    allScripts,
+    clusterIds,
+    clusterClasses,
+    clusterNodes
+  );
+  const { dynamicClasses, closestSelectors } = inspectBehaviorAst(behaviorResult.js);
 
-    const cdp = await page.context().newCDPSession(page);
+  // Fast single page.evaluate() CSS matcher; fall back to CDP only for unreadable cross-origin sheets
+  const [inPageCss, markupResult] = await Promise.all([
+    extractCssInPage(page, clusterNodes, rootNodes, dynamicClasses, {
+      baseUrl: isRemote ? targetSource : undefined
+    }),
+    extractRootMarkup(page, rootNodes, isRemote, closestSelectors, isRemote ? targetSource : null)
+  ]);
+
+  let cssResult = inPageCss;
+  let cssMode = 'in-page';
+  if (inPageCss.unreadableSheetCount > 0) {
+    const cdp = await context.newCDPSession(page);
     const collectedStyleSheets = [];
     const onStyleSheetAdded = (evt) => {
       const h = evt?.header;
@@ -2011,108 +2488,105 @@ export async function extractCluster({
     if (typeof cdp.off === 'function') {
       cdp.off('CSS.styleSheetAdded', onStyleSheetAdded);
     }
-
-    const inlineScripts = await page.evaluate(() =>
-      Array.from(document.querySelectorAll('script'))
-        .filter((s) => {
-          if (s.hasAttribute('src')) return false;
-          const t = (s.getAttribute('type') || '').trim().toLowerCase();
-          return t === '' || t === 'text/javascript' || t === 'application/javascript' || t === 'module';
-        })
-        .map((s, idx) => ({
-          code: s.textContent || '',
-          origin: 'inline',
-          label: `inline script #${idx + 1}`
-        }))
-    );
-
-    // Slice behavior.js first so dynamic classes and .closest() selectors inform CSS & HTML extraction
-    const behaviorResult = sliceBehaviorJs(
-      [...inlineScripts, ...externalScripts],
-      clusterIds,
-      clusterClasses,
-      clusterNodes
-    );
-    const { dynamicClasses, closestSelectors } = inspectBehaviorAst(behaviorResult.js);
-
-    const [cssResult, markupResult] = await Promise.all([
-      extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynamicClasses, {
-        baseUrl: isRemote ? targetSource : undefined,
-        styleSheets: collectedStyleSheets
-      }),
-      extractRootMarkup(page, rootNodes, isRemote, closestSelectors, isRemote ? targetSource : null)
-    ]);
-    const markup = markupResult.markup;
-
-    const vaultPath = path.resolve(process.cwd(), vaultDir, finalSlug);
-    const sourceDir = path.join(vaultPath, 'source');
-    await mkdir(sourceDir, { recursive: true });
-
-    await Promise.all([
-      writeFile(path.join(sourceDir, 'markup.html'), markup, 'utf8'),
-      writeFile(path.join(sourceDir, 'styles.css'), cssResult.css, 'utf8'),
-      writeFile(path.join(sourceDir, 'behavior.js'), behaviorResult.js, 'utf8')
-    ]);
-
-    const bundlePath = await bundleCustomElement({
-      vaultPath,
-      tagName,
-      markup,
-      styles: cssResult.css
+    cssResult = await extractCssViaCdp(page, cdp, clusterNodes, rootNodes, dynamicClasses, {
+      baseUrl: isRemote ? targetSource : undefined,
+      styleSheets: collectedStyleSheets,
+      cachedStylesheets: stylesheetsByKey,
+      cachedParsedRules: parsedRulesByKey
     });
-
-    const confidence = behaviorResult.statementCount > 0 ? 'static' : 'static-visual-only';
-    const manifest = {
-      id: tagName,
-      slug: finalSlug,
-      tagName,
-      sourceUrl: isRemote ? targetSource : path.relative(process.cwd(), targetSource) || targetSource,
-      clusterId: numericClusterId,
-      extractorMode: 'static',
-      confidence,
-      createdAt: new Date().toISOString(),
-      nodeCount: clusterNodes.length,
-      selectors: {
-        roots: rootNodes.map((n) => {
-          const attrs = n.attributes || n.platformRaw?.attributes || {};
-          return attrs.id ? `#${attrs.id}` : n.domPath || n.path || n.label;
-        }),
-        ids: [...clusterIds],
-        classes: [...clusterClasses]
-      },
-      stats: {
-        cssRules: cssResult.ruleCount,
-        customProperties: cssResult.customPropertyCount,
-        resolvedCdpNodes: cssResult.resolvedNodeCount,
-        dynamicClasses: dynamicClasses.length,
-        shimWrappers: markupResult.shimCount,
-        jsStatements: behaviorResult.statementCount
-      },
-      files: {
-        markup: 'source/markup.html',
-        styles: 'source/styles.css',
-        behavior: 'source/behavior.js',
-        bundle: 'dist/widget.bundle.js'
-      }
-    };
-
-    const manifestPath = path.join(vaultPath, 'manifest.json');
-    await writeFile(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
-
-    console.log(`Extracted cluster ${numericClusterId} (${clusterNodes.length} nodes) -> ${path.relative(process.cwd(), vaultPath)}/`);
-    console.log(`  sourceUrl: ${manifest.sourceUrl}`);
-    console.log(`  custom element: <${tagName}></${tagName}>`);
-    console.log(`  confidence: ${confidence} | CSS: ${cssResult.ruleCount} rules, ${cssResult.customPropertyCount} :host vars (${cssResult.resolvedNodeCount} subtree nodes) | Shims: ${markupResult.shimCount} | JS: ${behaviorResult.statementCount} sliced statements`);
-    console.log(`  bundle: ${path.relative(process.cwd(), bundlePath)}`);
-
-    return {
-      manifest,
-      vaultPath,
-      bundlePath
-    };
-  } finally {
-    if (browser) await browser.close().catch(() => {});
+    cssMode = 'cdp-fallback';
+    await cdp.detach().catch(() => {});
   }
+  const markup = markupResult.markup;
+
+  // Populate / refresh LRU cache with fetched scripts, ASTs, and raw/parsed stylesheets
+  setCachedAssets(cacheKey, {
+    scripts: allScripts,
+    stylesheetsByKey,
+    parsedRulesByKey,
+    cachedAt: Date.now()
+  });
+
+  const vaultPath = path.resolve(process.cwd(), vaultDir, finalSlug);
+  const sourceDir = path.join(vaultPath, 'source');
+  await mkdir(sourceDir, { recursive: true });
+
+  await Promise.all([
+    writeFile(path.join(sourceDir, 'markup.html'), markup, 'utf8'),
+    writeFile(path.join(sourceDir, 'styles.css'), cssResult.css, 'utf8'),
+    writeFile(path.join(sourceDir, 'behavior.js'), behaviorResult.js, 'utf8')
+  ]);
+
+  const bundlePath = await bundleCustomElement({
+    vaultPath,
+    tagName,
+    markup,
+    styles: cssResult.css
+  });
+
+  const confidence = behaviorResult.statementCount > 0 ? 'static' : 'static-visual-only';
+  const manifest = {
+    id: tagName,
+    slug: finalSlug,
+    tagName,
+    sourceUrl: isRemote ? targetSource : path.relative(process.cwd(), targetSource) || targetSource,
+    clusterId: numericClusterId,
+    extractorMode: 'static',
+    confidence,
+    createdAt: new Date().toISOString(),
+    nodeCount: clusterNodes.length,
+    selectors: {
+      roots: rootNodes.map((n) => {
+        const attrs = n.attributes || n.platformRaw?.attributes || {};
+        return attrs.id ? toSafeIdSelector(attrs.id) : n.domPath || n.path || n.label;
+      }),
+      ids: [...clusterIds],
+      classes: [...clusterClasses]
+    },
+    stats: {
+      cssRules: cssResult.ruleCount,
+      customProperties: cssResult.customPropertyCount,
+      resolvedCdpNodes: cssMode === 'cdp-fallback' ? cssResult.resolvedNodeCount : 0,
+      cssMode,
+      dynamicClasses: dynamicClasses.length,
+      shimWrappers: markupResult.shimCount,
+      jsStatements: behaviorResult.statementCount
+    },
+    files: {
+      markup: 'source/markup.html',
+      styles: 'source/styles.css',
+      behavior: 'source/behavior.js',
+      bundle: 'dist/widget.bundle.js'
+    }
+  };
+
+  const manifestPath = path.join(vaultPath, 'manifest.json');
+  await writeFile(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+
+  console.error(`Extracted cluster ${numericClusterId} (${clusterNodes.length} nodes) -> ${path.relative(process.cwd(), vaultPath)}/`);
+  console.error(`  sourceUrl: ${manifest.sourceUrl} | activePage=${reused ? 'REUSED (0ms nav)' : `NAV (${navMs}ms)`} | css=${cssMode}`);
+  console.error(`  custom element: <${tagName}></${tagName}>`);
+  console.error(`  confidence: ${confidence} | CSS: ${cssResult.ruleCount} rules, ${cssResult.customPropertyCount} :host vars (${cssResult.queriedStyleNodeCount}/${cssResult.resolvedNodeCount} unique/total subtree nodes, ${cssResult.dedupedStyleNodeCount} deduped) | Cache: ${cacheHit ? 'HIT' : 'MISS'} | Shims: ${markupResult.shimCount} | JS: ${behaviorResult.statementCount} sliced statements`);
+  console.error(`  bundle: ${path.relative(process.cwd(), bundlePath)}`);
+
+  return {
+    manifest,
+    vaultPath,
+    bundlePath,
+    navMs,
+    reusedActivePage: reused,
+    cssMode
+  };
+}
+
+/**
+ * Callable in-process static extraction API (uses shared Playwright browser pool).
+ */
+export async function runStaticExtract(opts = {}) {
+  const t0 = performance.now();
+  const result = await extractCluster(opts);
+  const extractMs = Math.round(performance.now() - t0);
+  return { ...result, extractMs };
 }
 
 function parseCliArgs(argv) {
@@ -2145,8 +2619,12 @@ if (isMain) {
     console.error('Usage: node src/extractor/staticExtractor.js <clusterId> [slug] [--source=<url|path>] [--clusters=<path>]');
     process.exit(1);
   }
-  extractCluster(args).catch((err) => {
-    console.error(err);
-    process.exit(1);
-  });
+  runStaticExtract(args)
+    .catch((err) => {
+      console.error(err);
+      process.exitCode = 1;
+    })
+    .finally(async () => {
+      await closeBrowser();
+    });
 }

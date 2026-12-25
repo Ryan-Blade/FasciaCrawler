@@ -23,6 +23,7 @@
     "@modelcontextprotocol/server": "^2.6.0",
     "acorn": "^8.19.2",
     "acorn-walk": "^8.3.5",
+    "cheerio": "^1.2.0",
     "diff": "^9.0.0",
     "esbuild": "^0.28.2",
     "graphology": "^0.26.0",

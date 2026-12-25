@@ -263,6 +263,10 @@ export function createSandboxManager({
     activeSandboxSlug = slug;
     const tagName = item.tagName || `stratum-${slug}`;
     const confidence = item.confidence || 'static';
+    const isCached = Boolean(item.cached);
+    const cachedBadgeHtml = isCached
+      ? `<span class="badge cached-pill" title="Served from Stratum extraction cache">Cached</span>`
+      : '';
     const paths = item.paths || {
       markup: `/vault/${slug}/${(item.files?.markup || 'source/markup.html').replace(/^\/+/, '')}`,
       styles: `/vault/${slug}/${(item.files?.styles || 'source/styles.css').replace(/^\/+/, '')}`,
@@ -297,6 +301,7 @@ export function createSandboxManager({
               <button type="button" data-extract-mode="static" class="${extractMode === 'static' ? 'active' : ''}">Static</button>
               <button type="button" data-extract-mode="behavioral" class="${extractMode === 'behavioral' ? 'active' : ''}">Behavioral</button>
             </div>
+            ${cachedBadgeHtml}
             ${canReextract ? `<button type="button" class="btn btn-primary" data-action="reextract">Re-extract</button>` : ''}
             <div class="segmented" role="group" aria-label="Sandbox canvas theme">
               <button type="button" data-canvas-theme="light" class="${sandboxCanvasTheme === 'light' ? 'active' : ''}">Light</button>
@@ -491,10 +496,11 @@ export function createSandboxManager({
             slug,
             mode: extractMode,
             source: item.sourceUrl || undefined,
-            rootSelector: item.rootSelector || undefined
+            rootSelector: item.rootSelector || undefined,
+            force: true
           });
           await refreshVault();
-          openSandboxModal({ ...payload.manifest, paths: payload.paths });
+          openSandboxModal({ ...payload.manifest, paths: payload.paths, cached: Boolean(payload.cached) });
           showToast(`Re-extracted (${payload.modeUsed}): ${payload.manifest.confidence}`);
         } catch (err) {
           showToast(`Re-extract failed: ${err.message}`, 4800);
@@ -613,12 +619,13 @@ export function createSandboxManager({
         source
       });
       await refreshVault();
-      openSandboxModal({ ...payload.manifest, paths: payload.paths });
+      openSandboxModal({ ...payload.manifest, paths: payload.paths, cached: Boolean(payload.cached) });
       const label =
         payload.manifest.targetKind === 'desktop'
           ? payload.manifest.displayName || payload.manifest.tagName
           : `<${payload.manifest.tagName}>`;
-      showToast(`Extracted ${label} (${payload.modeUsed})`);
+      const cacheNote = payload.cached ? ' · cached' : '';
+      showToast(`Extracted ${label} (${payload.modeUsed}${cacheNote})`);
     } catch (err) {
       showToast(`Extract failed: ${err.message}`, 4800);
       console.error('Extraction failed:', err);

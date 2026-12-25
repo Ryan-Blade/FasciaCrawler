@@ -12,12 +12,14 @@ export const DEFAULT_WEIGHTS = {
 const WEIGHT_KEYS = ['w1', 'w2', 'w3', 'w4', 'w5'];
 
 export const MAX_TREE_DISTANCE = 2;
-export const SPATIAL_CELL_SIZE_PX = 120;
-export const SPATIAL_MAX_CHECKS_PER_NODE = 25;
+export const SPATIAL_CELL_SIZE_PX = 200;
+export const SPATIAL_TOP_K_NEIGHBORS = 6;
+export const SPATIAL_MAX_CHECKS_PER_NODE = 64;
 export const MAX_TOKEN_FREQUENCY_ABSOLUTE = 40;
-export const MAX_TOKEN_FREQUENCY_RATIO = 0.05;
+export const MAX_TOKEN_FREQUENCY_RATIO = 0.12;
 export const MAX_TOKEN_NEIGHBORS_PER_NODE = 8;
 export const MAX_WEAK_EDGES_PER_NODE = 6;
+export const DEFAULT_MIN_EDGE_WEIGHT = 0.05;
 export const MAX_STATE_KEY_CLIQUE = 20;
 
 const FLAG_HIERARCHY_DIRECT = 1;
@@ -131,6 +133,27 @@ function pushTopWeak(perNodeMap, nodeId, item, limit) {
 }
 
 /**
+ * Keeps only up to `limit` nearest spatial neighbors (smallest gapPx) per node.
+ */
+function pushTopNearest(list, neighborIdx, gapPx, limit) {
+  if (list.length < limit) {
+    list.push({ idx: neighborIdx, gap: gapPx });
+    return;
+  }
+  let maxIdx = 0;
+  let maxGap = list[0].gap;
+  for (let i = 1; i < list.length; i += 1) {
+    if (list[i].gap > maxGap) {
+      maxGap = list[i].gap;
+      maxIdx = i;
+    }
+  }
+  if (gapPx < maxGap) {
+    list[maxIdx] = { idx: neighborIdx, gap: gapPx };
+  }
+}
+
+/**
  * Links members of a sparse inverted-index bucket using a bounded circular chain
  * (at most `maxNeighbors` undirected neighbors per node — never an all-pairs clique).
  */
@@ -156,11 +179,14 @@ export function buildGraph(topology, options = {}) {
   const baseWeights = { ...DEFAULT_WEIGHTS, ...(options.weights || {}) };
   const maxTreeDistance = options.maxTreeDistance ?? MAX_TREE_DISTANCE;
   const cellSizePx = options.spatialCellSizePx ?? SPATIAL_CELL_SIZE_PX;
+  const spatialTopK = options.spatialTopKNeighbors ?? SPATIAL_TOP_K_NEIGHBORS;
   const spatialMaxChecks = options.spatialMaxChecksPerNode ?? SPATIAL_MAX_CHECKS_PER_NODE;
   const maxTokenAbsolute = options.maxTokenFrequencyAbsolute ?? MAX_TOKEN_FREQUENCY_ABSOLUTE;
   const maxTokenRatio = options.maxTokenFrequencyRatio ?? MAX_TOKEN_FREQUENCY_RATIO;
   const maxTokenNeighbors = options.maxTokenNeighborsPerNode ?? MAX_TOKEN_NEIGHBORS_PER_NODE;
-  const maxWeakEdgesPerNode = options.maxWeakEdgesPerNode ?? MAX_WEAK_EDGES_PER_NODE;
+  const minEdgeWeight = Number.isFinite(options.minEdgeWeight)
+    ? Math.max(0, options.minEdgeWeight)
+    : DEFAULT_MIN_EDGE_WEIGHT;
   const excludeRoot = options.excludeRoot ?? true;
 
   const allNodes = Array.isArray(topology.nodes) ? topology.nodes : [];
@@ -260,8 +286,9 @@ export function buildGraph(topology, options = {}) {
     }
   }
 
-  // 2. tokenShare: inverted index, skip tokens on > 40 nodes OR > 5% of total nodes,
-  //    chain/sample up to 8 neighbors per node (never an all-pairs clique)
+  // 2. tokenShare (classShare): inverted index Map<token, nodeIdx[]> in one pass.
+  //    Skip utility/layout classes appearing on > Math.max(40, totalNodes * 0.12) nodes,
+  //    and cap outgoing tokenShare edges per node to top 8 strongest matches.
   const tokenIndex = new Map();
   for (let i = 0; i < nodes.length; i += 1) {
     const toks = nodes[i].signals?.tokens;
@@ -279,26 +306,25 @@ export function buildGraph(topology, options = {}) {
         bucket = [];
         tokenIndex.set(tok, bucket);
       }
-      bucket.push(nodes[i].id);
+      bucket.push(i);
     }
   }
 
-  const ratioLimit = Math.max(2, Math.floor(nodes.length * maxTokenRatio));
-  const maxTokenCount = Math.min(maxTokenAbsolute, ratioLimit);
+  const maxTokenCount = Math.max(maxTokenAbsolute, Math.floor(nodes.length * maxTokenRatio));
   const ignoredTokens = [];
   const filteredTokensByNode = new Map();
   let hasUsableTokenPairs = false;
 
-  for (const [tok, memberIds] of tokenIndex.entries()) {
-    if (memberIds.length > maxTokenCount) {
+  for (const [tok, memberIndices] of tokenIndex.entries()) {
+    if (memberIndices.length > maxTokenCount) {
       ignoredTokens.push(tok);
       continue;
     }
-    if (memberIds.length < 2) continue;
+    if (memberIndices.length < 2) continue;
     hasUsableTokenPairs = true;
 
-    for (let i = 0; i < memberIds.length; i += 1) {
-      const nid = memberIds[i];
+    for (let i = 0; i < memberIndices.length; i += 1) {
+      const nid = nodes[memberIndices[i]].id;
       let arr = filteredTokensByNode.get(nid);
       if (!arr) {
         arr = [];
@@ -307,8 +333,8 @@ export function buildGraph(topology, options = {}) {
       arr.push(tok);
     }
 
-    addBoundedBucketEdges(memberIds, maxTokenNeighbors, (a, b) => {
-      ensureCandidate(a, b);
+    addBoundedBucketEdges(memberIndices, maxTokenNeighbors, (idxA, idxB) => {
+      ensureCandidate(nodes[idxA].id, nodes[idxB].id);
     });
   }
   tokenIndex.clear();
@@ -382,47 +408,56 @@ export function buildGraph(topology, options = {}) {
     }
   }
 
-  // 5. spatialNear: 2D spatial hash grid (120px × 120px cells), check own cell + 8 neighbors,
-  //    capped at 25 checks per node (no giant checkedVisualPairs Set)
-  const visibleNodes = [];
-  const grid = new Map();
+  // 5. spatialNear (visualNear): 2D spatial hash grid (CELL_SIZE = 200px) keyed by
+  //    `${Math.floor(x / 200)},${Math.floor(y / 200)}` storing Map<string, number[]> of
+  //    node indices. Only compare same cell + 8 adjacent cells; cap each node to top 6 nearest.
+  const grid = new Map(); // Map<string, number[]>
+  const visibleIndices = [];
   for (let i = 0; i < nodes.length; i += 1) {
     const node = nodes[i];
     if (!node.isVisible || !hasPositiveBounds(node)) continue;
-    visibleNodes.push(node);
+    visibleIndices.push(i);
     const b = node.bounds;
-    const cx = Math.floor((b.x + b.w * 0.5) / cellSizePx);
-    const cy = Math.floor((b.y + b.h * 0.5) / cellSizePx);
-    const gKey = `${cx},${cy}`;
+    const gKey = `${Math.floor(b.x / cellSizePx)},${Math.floor(b.y / cellSizePx)}`;
     let bucket = grid.get(gKey);
     if (!bucket) {
       bucket = [];
       grid.set(gKey, bucket);
     }
-    bucket.push(node);
+    bucket.push(i);
   }
 
-  for (let i = 0; i < visibleNodes.length; i += 1) {
-    const node = visibleNodes[i];
-    const b = node.bounds;
-    const cx = Math.floor((b.x + b.w * 0.5) / cellSizePx);
-    const cy = Math.floor((b.y + b.h * 0.5) / cellSizePx);
+  const nearestByNode = new Map(); // nodeIdx -> Array<{ idx, gap }>
+  for (let v = 0; v < visibleIndices.length; v += 1) {
+    const i = visibleIndices[v];
+    const b = nodes[i].bounds;
+    const cx = Math.floor(b.x / cellSizePx);
+    const cy = Math.floor(b.y / cellSizePx);
     let checks = 0;
+
+    let myNearest = nearestByNode.get(i);
+    if (!myNearest) {
+      myNearest = [];
+      nearestByNode.set(i, myNearest);
+    }
 
     for (let dx = -1; dx <= 1 && checks < spatialMaxChecks; dx += 1) {
       for (let dy = -1; dy <= 1 && checks < spatialMaxChecks; dy += 1) {
         const bucket = grid.get(`${cx + dx},${cy + dy}`);
         if (!bucket) continue;
-        for (let j = 0; j < bucket.length && checks < spatialMaxChecks; j += 1) {
-          const other = bucket[j];
-          if (other.id <= node.id) continue;
+        for (let k = 0; k < bucket.length && checks < spatialMaxChecks; k += 1) {
+          const j = bucket[k];
+          if (j <= i) continue;
           checks += 1;
-          const gap = boxGapPx(b, other.bounds);
+          const gap = boxGapPx(b, nodes[j].bounds);
           if (gap <= cellSizePx) {
-            const entry = ensureCandidate(node.id, other.id);
-            if (entry && gap < entry.spatialGapPx) {
-              entry.spatialGapPx = gap;
+            pushTopNearest(myNearest, j, gap, spatialTopK);
+            let otherNearest = nearestByNode.get(j);
+            if (!otherNearest) {
+              otherNearest = [];
+              nearestByNode.set(j, otherNearest);
             }
+            pushTopNearest(otherNearest, i, gap, spatialTopK);
           }
         }
       }
@@ -430,21 +465,37 @@ export function buildGraph(topology, options = {}) {
   }
   grid.clear();
 
+  for (const [i, neighbors] of nearestByNode.entries()) {
+    const idA = nodes[i].id;
+    for (let k = 0; k < neighbors.length; k += 1) {
+      const nb = neighbors[k];
+      const entry = ensureCandidate(idA, nodes[nb.idx].id);
+      if (entry && nb.gap < entry.spatialGapPx) {
+        entry.spatialGapPx = nb.gap;
+      }
+    }
+  }
+  nearestByNode.clear();
+
   const availability = {
     w1: hasHierarchyLinks,
     w2: hasUsableTokenPairs,
     w3: hasEventEdges,
     w4: hasDataEdges || hasSharedStateKeys,
-    w5: visibleNodes.length >= 2
+    w5: visibleIndices.length >= 2
   };
 
   // Platform-aware weight renormalization
   const effectiveWeights = renormalizeWeights(baseWeights, availability);
 
-  // Score candidates directly without allocating evidence strings or giant intermediate arrays
+  // Score candidates directly, apply minEdgeWeight pre-filter BEFORE Graphology insertion,
+  // and cap tokenShare (top 8) and spatialNear (top 6) per node separately.
   const acceptedMustKeep = [];
-  const topWeakPerNode = new Map();
-  let totalWeakCandidates = 0;
+  const topTokenPerNode = new Map();
+  const topSpatialPerNode = new Map();
+  let totalTokenCandidates = 0;
+  let totalSpatialCandidates = 0;
+  let filteredBelowMinWeight = 0;
 
   for (const entry of candidates.values()) {
     const hierarchyScore =
@@ -455,8 +506,10 @@ export function buildGraph(topology, options = {}) {
     let sharedTokenCount = 0;
     let tokenShareScore = 0;
     if (toksA && toksB) {
-      for (let i = 0; i < toksA.length; i += 1) {
-        if (toksB.includes(toksA[i])) sharedTokenCount += 1;
+      const smaller = toksA.length <= toksB.length ? toksA : toksB;
+      const larger = toksA.length <= toksB.length ? toksB : toksA;
+      for (let i = 0; i < smaller.length; i += 1) {
+        if (larger.includes(smaller[i])) sharedTokenCount += 1;
       }
       if (sharedTokenCount > 0) {
         const union = toksA.length + toksB.length - sharedTokenCount;
@@ -493,7 +546,10 @@ export function buildGraph(topology, options = {}) {
     const w5s = effectiveWeights.w5 * spatialScore;
 
     const weight = clampUnit(w1s + w2s + w3s + w4s + w5s);
-    if (weight <= 0) continue;
+    if (weight <= 0 || weight < minEdgeWeight) {
+      filteredBelowMinWeight += 1;
+      continue;
+    }
 
     let dominantType = 'hierarchy';
     let bestScore = w1s;
@@ -520,22 +576,31 @@ export function buildGraph(topology, options = {}) {
 
     if (isMustKeep) {
       acceptedMustKeep.push(record);
+    } else if (dominantType === 'tokenShare') {
+      totalTokenCandidates += 1;
+      pushTopWeak(topTokenPerNode, entry.a, record, maxTokenNeighbors);
+      pushTopWeak(topTokenPerNode, entry.b, record, maxTokenNeighbors);
     } else {
-      totalWeakCandidates += 1;
-      pushTopWeak(topWeakPerNode, entry.a, record, maxWeakEdgesPerNode);
-      pushTopWeak(topWeakPerNode, entry.b, record, maxWeakEdgesPerNode);
+      totalSpatialCandidates += 1;
+      pushTopWeak(topSpatialPerNode, entry.a, record, spatialTopK);
+      pushTopWeak(topSpatialPerNode, entry.b, record, spatialTopK);
     }
   }
 
-  // Deduplicate retained top-6 weak edges per node
+  // Deduplicate retained top-8 tokenShare and top-6 spatialNear edges per node
   const acceptedWeakSet = new Set();
-  for (const list of topWeakPerNode.values()) {
-    for (let i = 0; i < list.length; i += 1) {
-      acceptedWeakSet.add(list[i]);
-    }
+  for (const list of topTokenPerNode.values()) {
+    for (let i = 0; i < list.length; i += 1) acceptedWeakSet.add(list[i]);
   }
-  topWeakPerNode.clear();
-  const cappedWeakEdges = Math.max(0, totalWeakCandidates - acceptedWeakSet.size);
+  topTokenPerNode.clear();
+  for (const list of topSpatialPerNode.values()) {
+    for (let i = 0; i < list.length; i += 1) acceptedWeakSet.add(list[i]);
+  }
+  topSpatialPerNode.clear();
+  const cappedWeakEdges = Math.max(
+    0,
+    totalTokenCandidates + totalSpatialCandidates - acceptedWeakSet.size
+  );
 
   const graph = new UndirectedGraph({ multi: false, allowSelfLoops: false });
   for (let i = 0; i < nodes.length; i += 1) {
@@ -651,6 +716,8 @@ export function buildGraph(topology, options = {}) {
       candidatePairs,
       prunedPercent,
       cappedWeakEdges,
+      filteredBelowMinWeight,
+      minEdgeWeight,
       ignoredTokens,
       edgeCount: builtEdges.length,
       edgeCountsByType,
@@ -659,11 +726,13 @@ export function buildGraph(topology, options = {}) {
       availability,
       maxTreeDistance,
       spatialCellSizePx: cellSizePx,
+      spatialTopKNeighbors: spatialTopK,
       spatialMaxChecksPerNode: spatialMaxChecks,
       maxTokenFrequencyAbsolute: maxTokenAbsolute,
       maxTokenFrequencyRatio: maxTokenRatio,
       maxTokenNeighborsPerNode: maxTokenNeighbors,
-      maxWeakEdgesPerNode
+      maxTokenCount,
+      maxWeakEdgesPerNode: spatialTopK
     }
   };
 }

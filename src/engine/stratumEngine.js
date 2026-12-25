@@ -1,12 +1,13 @@
-import { execFile } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { parseClusterId, verticalSplit } from '../extractor/verticalSplit.js';
+import { runCluster } from '../graph/cluster.js';
+import { runScan } from '../scanner/domScanner.js';
+import { assessStaticSsrHtml, fetchRawHtml, scanStaticHtml } from '../scanner/staticHtmlScanner.js';
 import { listWindows, scanWindowsApp } from '../scanner/winAppScanner.js';
+import { validateTopology } from '../utils/validateSchema.js';
 
-const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -14,16 +15,6 @@ const OUTPUT_DIR = path.join(ROOT, 'output');
 const TOPOLOGY_PATH = path.join(OUTPUT_DIR, 'topology.json');
 const CLUSTERS_PATH = path.join(OUTPUT_DIR, 'clusters.json');
 const BUNDLE_PATH = path.join(OUTPUT_DIR, 'source-bundle.json');
-const SCAN_TIMEOUT_MS = 90000;
-
-function buildChildEnv() {
-  const existing = process.env.NODE_OPTIONS || '';
-  const hasFlag = existing.includes('--dns-result-order=');
-  const nodeOptions = hasFlag
-    ? existing
-    : `${existing} --dns-result-order=ipv4first`.trim();
-  return { ...process.env, NODE_OPTIONS: nodeOptions };
-}
 
 function validateLocalRelativePath(rawTarget) {
   if (typeof rawTarget !== 'string') return null;
@@ -63,7 +54,9 @@ export async function scanAndCluster({
   target,
   pid,
   title,
-  maxNodes
+  maxNodes,
+  rootSelector,
+  mode = 'auto'
 } = {}) {
   const inferredKind =
     kind ||
@@ -73,16 +66,14 @@ export async function scanAndCluster({
         ? 'local'
         : 'web');
 
-  const execOpts = {
-    cwd: ROOT,
-    timeout: SCAN_TIMEOUT_MS,
-    maxBuffer: 15 * 1024 * 1024,
-    env: buildChildEnv()
-  };
-
   let resolvedTarget = '';
   let scanLog = '';
 
+  let scanModeUsed = inferredKind === 'desktop' ? 'desktop' : 'playwright';
+  let fetchMs = 0;
+  let walkMs = 0;
+
+  const scanStart = performance.now();
   if (inferredKind === 'desktop') {
     const numPid = Number(pid) || 0;
     const cleanTitle = String(title || target || '').trim();
@@ -92,7 +83,7 @@ export async function scanAndCluster({
     const topo = await scanWindowsApp({
       pid: numPid,
       title: numPid > 0 ? '' : cleanTitle,
-      maxNodes: maxNodes || 2500,
+      maxNodes: maxNodes || 800,
       outputPath: TOPOLOGY_PATH
     });
     resolvedTarget = topo.meta.source;
@@ -108,26 +99,65 @@ export async function scanAndCluster({
       );
     }
     resolvedTarget = validated;
-    const scanArgs = ['src/scanner/domScanner.js', validated, TOPOLOGY_PATH];
-    if (Number.isInteger(Number(maxNodes)) && Number(maxNodes) > 0) {
-      scanArgs.push(`--max-nodes=${Number(maxNodes)}`);
+    const cleanMaxNodes = Number.isInteger(Number(maxNodes)) && Number(maxNodes) > 0 ? Number(maxNodes) : null;
+    const cleanRootSel = typeof rootSelector === 'string' && rootSelector.trim() ? rootSelector.trim() : null;
+    let scanOut = null;
+
+    // Zero-Browser Static Fast Path in Auto mode: fetch raw HTML directly in Node first
+    if (String(mode || 'auto').toLowerCase() !== 'behavioral') {
+      try {
+        const fetched = await fetchRawHtml(validated);
+        if (fetched.ok) {
+          const check = assessStaticSsrHtml(fetched.html);
+          if (check.isStatic) {
+            scanOut = await scanStaticHtml(validated, {
+              prefetchedHtml: fetched,
+              outputPath: TOPOLOGY_PATH,
+              maxNodes: cleanMaxNodes,
+              rootSelector: cleanRootSel
+            });
+            scanModeUsed = 'static-fast';
+          } else {
+            console.error(`[scan] Static fast path skipped (${check.reason}); falling back to Playwright pool`);
+          }
+        } else {
+          console.error(`[scan] Raw HTML fetch failed (${fetched.reason}); falling back to Playwright pool`);
+        }
+      } catch (err) {
+        console.error(`[scan] Static fast path error (${err.message}); falling back to Playwright pool`);
+      }
     }
-    const scanRes = await execFileAsync(process.execPath, scanArgs, execOpts);
-    scanLog = [scanRes.stderr, scanRes.stdout].filter(Boolean).join('\n').trim();
+
+    if (!scanOut) {
+      scanOut = await runScan(validated, {
+        outputPath: TOPOLOGY_PATH,
+        maxNodes: cleanMaxNodes,
+        rootSelector: cleanRootSel
+      });
+      scanModeUsed = 'playwright';
+    }
+
+    fetchMs = scanOut.fetchMs ?? 0;
+    walkMs = scanOut.walkMs ?? 0;
+    scanLog = `Scanned ${resolvedTarget} [${scanModeUsed}] (${scanOut.topology.nodes.length}/${scanOut.topology.meta?.rawNodeCount ?? scanOut.topology.nodes.length} kept/raw, ${scanOut.topology.edges.length} edges) in ${scanOut.scanMs}ms`;
   }
+  const scanMs = Math.round(performance.now() - scanStart);
 
-  const clusterRes = await execFileAsync(
-    process.execPath,
-    ['src/graph/cluster.js', TOPOLOGY_PATH],
-    execOpts
-  );
-  const validateRes = await execFileAsync(
-    process.execPath,
-    ['src/utils/validateSchema.js', '--clustered'],
-    execOpts
-  );
+  const clusterStart = performance.now();
+  const clusterResult = await runCluster({
+    inputPath: TOPOLOGY_PATH,
+    outputPath: CLUSTERS_PATH
+  });
+  const clusterMs = Math.round(performance.now() - clusterStart);
 
-  const clusters = JSON.parse(await readFile(CLUSTERS_PATH, 'utf8'));
+  const validateStart = performance.now();
+  const clusters = clusterResult.output;
+  const schemaErrors = validateTopology(clusters, { clustered: true });
+  if (schemaErrors.length > 0) {
+    throw new Error(`Schema validation failed: ${schemaErrors.slice(0, 5).join('; ')}`);
+  }
+  const validateMs = Math.round(performance.now() - validateStart);
+
   clusters.meta = {
     ...(clusters.meta || {}),
     source: resolvedTarget,
@@ -141,20 +171,31 @@ export async function scanAndCluster({
     'utf8'
   );
 
+  console.error(
+    `[perf] mode=${scanModeUsed} fetch/nav=${fetchMs}ms walk=${walkMs}ms cluster=${clusterMs}ms extract=0ms`
+  );
+
   const logs = {
     scan: scanLog,
-    cluster: [clusterRes.stderr, clusterRes.stdout].filter(Boolean).join('\n').trim(),
-    validate: [validateRes.stderr, validateRes.stdout].filter(Boolean).join('\n').trim()
+    cluster: `Clustered ${clusters.nodes.length} nodes into ${clusters.clusters.length} communities (${clusterMs}ms)`,
+    validate: 'SCHEMA_OK'
   };
 
   return {
     ok: true,
     kind: inferredKind,
+    scanMode: scanModeUsed,
     target: resolvedTarget,
     meta: clusters.meta,
     clustersSummary: clusters.clusters || [],
     graphPath: path.relative(ROOT, CLUSTERS_PATH).replace(/\\/g, '/'),
     clusters,
+    scanMs,
+    fetchMs,
+    walkMs,
+    clusterMs,
+    validateMs,
+    timings: { scanMode: scanModeUsed, fetchMs, walkMs, scanMs, clusterMs, validateMs },
     logs
   };
 }

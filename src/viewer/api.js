@@ -80,7 +80,8 @@ export async function extractCluster({
   mode = 'auto',
   source,
   rootSelector,
-  clustersPath
+  clustersPath,
+  force = false
 } = {}) {
   const body = { mode };
   if (isValidClusterId(clusterId)) {
@@ -90,6 +91,7 @@ export async function extractCluster({
   if (source) body.source = source;
   if (rootSelector) body.rootSelector = rootSelector;
   if (clustersPath) body.clustersPath = clustersPath;
+  if (force === true) body.force = true;
 
   return fetchJsonSafe('/api/extract', {
     method: 'POST',
